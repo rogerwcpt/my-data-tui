@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>mydb-cli</AssemblyName>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\MyDb.Core\MyDb.Core.csproj" />
+    <ProjectReference Include="..\MyDb.Postgres\MyDb.Postgres.csproj" />
+    <ProjectReference Include="..\MyDb.Schema\MyDb.Schema.csproj" />
+    <ProjectReference Include="..\MyDb.Completion\MyDb.Completion.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="System.CommandLine" />
+  </ItemGroup>
+</Project>

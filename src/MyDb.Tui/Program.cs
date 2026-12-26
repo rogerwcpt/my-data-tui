@@ -1,0 +1,41 @@
+using MyDb.Tui.Views;
+using Terminal.Gui.App;
+
+namespace MyDb.Tui;
+
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        string? profileName = null;
+        string? configDir = null;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            if ((args[i] is "-p" or "--profile") && i + 1 < args.Length)
+            {
+                profileName = args[++i];
+            }
+            else if (args[i] == "--config-dir" && i + 1 < args.Length)
+            {
+                configDir = args[++i];
+            }
+            else if (args[i] is "-h" or "--help")
+            {
+                Console.Out.WriteLine("mydb — Fast PostgreSQL TUI with FK-aware JOIN completion");
+                Console.Out.WriteLine();
+                Console.Out.WriteLine("Usage: mydb [-p|--profile <name>] [--config-dir <path>]");
+                return 0;
+            }
+        }
+
+        // Canonical Terminal.Gui v2 instance-based lifecycle (never static Application.Init/Run).
+        using IApplication app = Application.Create();
+        app.Init();
+
+        using MainWindow window = new(app, configDir, profileName);
+        app.Run(window);
+
+        return 0;
+    }
+}
