@@ -147,6 +147,7 @@ public sealed class TuiStateTests
         SqlEditorCompletionProvider provider = new(() => snap);
         TextDocument doc = new("SELECT * FROM users u JOIN ");
 
+        Assert.True(provider.ShouldTrigger(Terminal.Gui.Input.Key.Space.WithCtrl));
         IReadOnlyList<EditorCompletionItem> items = provider.GetCompletions(doc, doc.TextLength, string.Empty);
 
         Assert.NotEmpty(items);
@@ -155,11 +156,25 @@ public sealed class TuiStateTests
     }
 
     [Fact]
-    public void PostgreSqlHighlighting_LoadsEmbeddedXshdDefinition()
+    public void PostgreSqlHighlighting_LoadsAndHighlightsPostgreSqlSyntax()
     {
         var def = PostgreSqlHighlighting.Definition;
         Assert.NotNull(def);
         Assert.Equal("PostgreSQL", def!.Name);
+
+        TextDocument doc = new("""
+            -- comment line
+            SELECT u.id::text, u.preferences->>'theme', u.preferences#>>'{notifications,email}', 'it''s ok', $1
+            FROM users u
+            WHERE u.created_at >= now() AND $$dollar;quoted$$ IS NOT NULL;
+            """);
+
+        using var highlighter = new Terminal.Gui.Editor.Highlighting.DocumentHighlighter(doc, def);
+        for (int line = 1; line <= doc.LineCount; line++)
+        {
+            var highlighted = highlighter.HighlightLine(line);
+            Assert.NotNull(highlighted);
+        }
     }
 
     [Fact]

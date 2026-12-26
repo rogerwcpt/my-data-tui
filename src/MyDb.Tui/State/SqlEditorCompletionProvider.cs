@@ -17,6 +17,7 @@ public sealed class SqlEditorCompletionProvider : IEditorCompletionProvider
     private readonly Func<SchemaSnapshot> _snapshotProvider;
     private readonly Func<IReadOnlyDictionary<(string TableA, string TableB), int>?> _historyPairsProvider;
     private readonly Func<bool> _autoTriggerEnabled;
+    private bool _explicitTrigger;
 
     public SqlEditorCompletionProvider(
         Func<SchemaSnapshot> snapshotProvider,
@@ -32,10 +33,27 @@ public sealed class SqlEditorCompletionProvider : IEditorCompletionProvider
     public IReadOnlyList<EditorCompletionItem> GetCompletions(TextDocument document, int caretOffset, string prefix)
     {
         ArgumentNullException.ThrowIfNull(document);
+        bool wasExplicit = _explicitTrigger;
+        _explicitTrigger = false;
+
+        string text = document.Text;
+
+        // During normal typing (not Ctrl+Space), only auto-popup on dot-qualified expressions (e.g. "u." or "u.em")
+        // so typing aliases like "FROM users u" + Enter is never hijacked.
+        if (!wasExplicit && !_autoTriggerEnabled())
+        {
+            return [];
+        }
+
+        if (!wasExplicit && !IsDotQualifiedAt(text, caretOffset))
+        {
+            return [];
+        }
+
         SchemaSnapshot snapshot = _snapshotProvider();
 
         IReadOnlyList<SqlCompletionItem> items = SqlCompletionEngine.Complete(
-            document.Text,
+            text,
             caretOffset,
             snapshot,
             new CompletionOptions
@@ -77,12 +95,23 @@ public sealed class SqlEditorCompletionProvider : IEditorCompletionProvider
 
     public bool ShouldTrigger(Key key)
     {
-        if (!_autoTriggerEnabled())
+        if (key == Key.Space.WithCtrl)
         {
-            return false;
+            _explicitTrigger = true;
+            return true;
         }
 
-        char ch = (char)key.AsRune.Value;
-        return ch == '.' || ch == ' ' || ch == '_' || char.IsLetter(ch);
+        return false;
+    }
+
+    private static bool IsDotQualifiedAt(string text, int caretOffset)
+    {
+        int i = Math.Clamp(caretOffset, 0, text.Length) - 1;
+        while (i >= 0 && (char.IsLetterOrDigit(text[i]) || text[i] == '_'))
+        {
+            i--;
+        }
+
+        return i >= 0 && text[i] == '.';
     }
 }

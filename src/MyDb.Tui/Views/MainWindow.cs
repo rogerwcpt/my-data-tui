@@ -133,6 +133,7 @@ public sealed class MainWindow : Window
             Y = 1,
             Width = Dim.Percent(24),
             Height = Dim.Fill(1),
+            CanFocus = true,
         };
 
         _schemaTree = new TreeView<SchemaTreeNode>
@@ -141,6 +142,7 @@ public sealed class MainWindow : Window
             Y = 0,
             Width = Dim.Fill(),
             Height = Dim.Fill(),
+            CanFocus = true,
         };
         _schemaTree.Accepting += OnSchemaNodeActivated;
         _schemaPane.Add(_schemaTree);
@@ -152,15 +154,17 @@ public sealed class MainWindow : Window
             Y = 1,
             Width = Dim.Fill(),
             Height = Dim.Fill(1),
+            CanFocus = true,
         };
 
         _editorFrame = new FrameView
         {
-            Title = "SQL Editor (Ctrl+Enter: Run | Ctrl+Space: Complete | Ctrl+T: New Tab)",
+            Title = "SQL Editor (Ctrl+Enter/F9: Run | Ctrl+Space: Complete | Ctrl+T: New Tab)",
             X = 0,
             Y = 0,
             Width = Dim.Fill(),
             Height = Dim.Percent(48),
+            CanFocus = true,
         };
 
         _editorTabs = new Tabs
@@ -169,39 +173,43 @@ public sealed class MainWindow : Window
             Y = 0,
             Width = Dim.Fill(),
             Height = Dim.Fill(),
+            CanFocus = true,
         };
         _editorTabs.ValueChanged += (_, _) => SyncActiveTabToResults();
         _editorFrame.Add(_editorTabs);
 
         _resultsFrame = new FrameView
         {
-            Title = "Results (F6: Sort | Ctrl+I: Inspector | Ctrl+E: Export)",
+            Title = "Results (F6: Sort | F7: Inspector | Ctrl+E: Export)",
             X = 0,
             Y = Pos.Bottom(_editorFrame),
             Width = Dim.Fill(),
             Height = Dim.Fill(),
+            CanFocus = true,
         };
 
         _resultsTable = new TableView
         {
             X = 0,
             Y = 0,
-            Width = _inspectorVisible ? Dim.Percent(65) : Dim.Fill(),
+            Width = _inspectorVisible ? Dim.Percent(60) : Dim.Fill(),
             Height = Dim.Fill(),
             NullSymbol = "NULL",
             FullRowSelect = false,
+            CanFocus = true,
             Table = ResultTableSource.Empty,
         };
         _resultsTable.ValueChanged += (_, _) => UpdateInspectorForSelection();
 
         _inspectorFrame = new FrameView
         {
-            Title = "Cell Inspector (Ctrl+I)",
+            Title = "Cell Inspector (F7)",
             X = Pos.Right(_resultsTable),
             Y = 0,
             Width = Dim.Fill(),
             Height = Dim.Fill(),
             Visible = _inspectorVisible,
+            CanFocus = true,
         };
 
         _inspectorText = new Terminal.Gui.Editor.Editor
@@ -212,6 +220,7 @@ public sealed class MainWindow : Window
             Height = Dim.Fill(),
             ReadOnly = true,
             WordWrap = true,
+            CanFocus = true,
             HighlightingDefinition = Terminal.Gui.Editor.Highlighting.HighlightingManager.Instance.GetDefinition("JSON"),
             Text = CellInspectorFormatter.FormatCellAndRecord(ResultTableSource.Empty, -1, -1),
         };
@@ -220,18 +229,18 @@ public sealed class MainWindow : Window
         _resultsFrame.Add(_resultsTable, _inspectorFrame);
         _rightContainer.Add(_editorFrame, _resultsFrame);
 
-        // Bottom StatusBar with shortcuts
+        // Bottom StatusBar with shortcuts (compact single labels so all shortcuts fit on one row)
         _statusBar = new StatusBar(
         [
-            new Shortcut(Key.F9, "Run", () => _ = ExecuteActiveTabAsync(), "Run SQL"),
-            new Shortcut(Key.K.WithCtrl, "Cancel", CancelActiveQuery, "Cancel"),
-            new Shortcut(Key.F5, "Schema", () => _ = RefreshSchemaAsync(), "Refresh Schema"),
-            new Shortcut(Key.B.WithCtrl, "Tree", ToggleSchemaPane, "Toggle Tree"),
-            new Shortcut(Key.I.WithCtrl, "Inspect", ToggleInspectorPane, "Inspector"),
-            new Shortcut(Key.R.WithCtrl, "History", OpenHistoryModal, "History"),
-            new Shortcut(Key.E.WithCtrl, "Export", OpenExportModal, "Export"),
-            new Shortcut(Key.P.WithCtrl, "Profile", OpenProfilePicker, "Profiles"),
-            new Shortcut(Key.Q.WithCtrl, "Quit", RequestQuit, "Quit"),
+            new Shortcut(Key.F9, "Run", () => _ = ExecuteActiveTabAsync()),
+            new Shortcut(Key.K.WithCtrl, "Cancel", CancelActiveQuery),
+            new Shortcut(Key.F5, "Schema", () => _ = RefreshSchemaAsync()),
+            new Shortcut(Key.B.WithCtrl, "Tree", ToggleSchemaPane),
+            new Shortcut(Key.F7, "Inspect", ToggleInspectorPane),
+            new Shortcut(Key.R.WithCtrl, "History", OpenHistoryModal),
+            new Shortcut(Key.E.WithCtrl, "Export", OpenExportModal),
+            new Shortcut(Key.P.WithCtrl, "Profile", OpenProfilePicker),
+            new Shortcut(Key.Q.WithCtrl, "Quit", RequestQuit),
         ])
         {
             Y = Pos.AnchorEnd(1),
@@ -241,6 +250,15 @@ public sealed class MainWindow : Window
 
         // Create initial query tab
         AddNewTab("-- Write PostgreSQL SQL here. Press Ctrl+Space for FK-aware JOIN completion.\n-- Press Ctrl+Enter or F9 to execute the statement at caret.\nSELECT 1 AS hello;\n");
+
+        // Focus SQL editor as soon as the window starts running
+        IsRunningChanged += (_, args) =>
+        {
+            if (args.Value)
+            {
+                ActiveTab?.Editor.SetFocus();
+            }
+        };
 
         // Handle global workspace shortcuts via KeyDown
         KeyDown += OnWorkspaceKeyDown;
@@ -261,6 +279,32 @@ public sealed class MainWindow : Window
 
     private void OnWorkspaceKeyDown(object? sender, Key key)
     {
+        if (key == Key.F2)
+        {
+            key.Handled = true;
+            if (!_schemaVisible)
+            {
+                ToggleSchemaPane();
+            }
+
+            _schemaTree.SetFocus();
+            return;
+        }
+
+        if (key == Key.F3)
+        {
+            key.Handled = true;
+            ActiveTab?.Editor.SetFocus();
+            return;
+        }
+
+        if (key == Key.F4)
+        {
+            key.Handled = true;
+            _resultsTable.SetFocus();
+            return;
+        }
+
         if (key == Key.Enter.WithCtrl || key == Key.F9)
         {
             key.Handled = true;
@@ -429,7 +473,15 @@ public sealed class MainWindow : Window
                 SchemaTreeBuilder builder = new(snapshot);
                 _schemaTree.TreeBuilder = builder;
                 _schemaTree.ClearObjects();
-                _schemaTree.AddObjects(builder.GetRootNodes());
+                IReadOnlyList<SchemaTreeNode> roots = builder.GetRootNodes();
+                _schemaTree.AddObjects(roots);
+                SchemaTreeNode? publicNode = roots.FirstOrDefault(r =>
+                    string.Equals(r.SchemaName, "public", StringComparison.OrdinalIgnoreCase));
+                if (publicNode is not null)
+                {
+                    _schemaTree.Expand(publicNode);
+                }
+
                 _schemaTree.RebuildTree();
                 _schemaPane.Title = $"Schema ({snapshot.Tables.Count} objs) [F5]";
                 SetStatus($"Schema ready: {snapshot.Schemas.Count} schema(s), {snapshot.Tables.Count} relation(s), {snapshot.ForeignKeys.Count} FK(s).");
@@ -489,10 +541,10 @@ public sealed class MainWindow : Window
                 _app,
                 "Confirm Destructive Query",
                 $"{safety.Reason}\n\nProfile: {_activeProfile.Name} ({_activeProfile.Database})\n\nRun this statement anyway?",
-                "Cancel",
-                "Run Anyway");
+                "Run Anyway",
+                "Cancel");
 
-            if (choice != 1)
+            if (choice != 0)
             {
                 SetStatus("Destructive query canceled.");
                 return;
@@ -590,7 +642,7 @@ public sealed class MainWindow : Window
         QueryTabView? tab = ActiveTab;
         ResultTableSource source = tab?.TableSource ?? ResultTableSource.Empty;
         _resultsTable.Table = source;
-        _resultsFrame.Title = $"Results — {tab?.StatusSummary ?? "Ready"} (F6: Sort | Ctrl+I: Inspector)";
+        _resultsFrame.Title = $"Results — {tab?.StatusSummary ?? "Ready"} (F6: Sort | F7: Inspector)";
         UpdateInspectorForSelection();
     }
 
@@ -658,7 +710,7 @@ public sealed class MainWindow : Window
     {
         _inspectorVisible = !_inspectorVisible;
         _inspectorFrame.Visible = _inspectorVisible;
-        _resultsTable.Width = _inspectorVisible ? Dim.Percent(65) : Dim.Fill();
+        _resultsTable.Width = _inspectorVisible ? Dim.Percent(58) : Dim.Fill();
         UpdateInspectorForSelection();
         SetNeedsLayout();
     }

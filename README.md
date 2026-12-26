@@ -127,9 +127,10 @@ mydb-cli history --profile local --search orders --limit 20
 | `Ctrl+T` / `Ctrl+W` | New query tab / Close active tab |
 | `Ctrl+F` | Find & Replace in active editor |
 | `Ctrl+O` | Open active SQL buffer in `$VISUAL` / `$EDITOR` |
+| `F2` / `F3` / `F4` | Focus Schema Explorer / SQL Editor / Results Grid |
 | `F5` | Refresh schema explorer in background |
 | `Ctrl+B` | Toggle Schema Explorer sidebar |
-| `Ctrl+I` | Toggle vertical Cell Inspector (pretty JSON/JSONB + vertical record view) |
+| `F7` | Toggle vertical Cell Inspector (pretty JSON/JSONB + vertical record view) |
 | `F6` | Sort results by active column (Asc → Desc → Natural) |
 | `Ctrl+R` | Searchable query history modal |
 | `Ctrl+E` | Export active results to CSV, JSON, JSONL, or Markdown |

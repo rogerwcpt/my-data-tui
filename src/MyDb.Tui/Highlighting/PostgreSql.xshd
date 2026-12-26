@@ -20,12 +20,12 @@
     </Span>
     <Span color="String" multiline="true" begin="'" end="'">
       <RuleSet>
-        <Span begin="''" end="" />
+        <Rule color="String">''</Rule>
       </RuleSet>
     </Span>
 
     <Rule color="Parameter">\$[0-9]+</Rule>
-    <Rule color="Operator">::|-&gt;&gt;|-&gt;|#&gt;&gt;|#&gt;|@&gt;|&lt;@|\|\||!=|&lt;&gt;|&lt;=|&gt;=</Rule>
+    <Rule color="Operator">::|-&gt;&gt;|-&gt;|\#&gt;&gt;|\#&gt;|@&gt;|&lt;@|\|\||!=|&lt;&gt;|&lt;=|&gt;=</Rule>
     <Rule color="Number">\b0[xX][0-9a-fA-F]+\b|\b[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?\b</Rule>
 
     <Keywords color="Keyword">
