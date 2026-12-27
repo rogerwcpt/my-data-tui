@@ -32,14 +32,12 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Publish mydb-cli (self-contained single-file)
+      - name: Publish mydb-cli (Native AOT binary)
         run: >
           dotnet publish src/MyDb.Cli/MyDb.Cli.csproj
           -c Release
           -r ${{ matrix.rid }}
-          --self-contained true
-          -p:PublishSingleFile=true
-          -p:PublishTrimmed=false
+          -p:PublishAot=true
           -o dist/${{ matrix.rid }}
 
       - name: Publish mydb TUI (self-contained single-file)
@@ -50,6 +48,10 @@ jobs:
           --self-contained true
           -p:PublishSingleFile=true
           -o dist/${{ matrix.rid }}
+
+      - name: Pack mydb-cli dotnet tool (.nupkg)
+        if: matrix.rid == 'linux-x64'
+        run: dotnet pack src/MyDb.Cli/MyDb.Cli.csproj -c Release -o dist/nupkg
 
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
@@ -77,6 +79,7 @@ jobs:
           path: |
             mydb-*.tar.gz*
             mydb-*.zip*
+            dist/nupkg/*.nupkg
 
   create-release:
     needs: publish
@@ -100,4 +103,5 @@ jobs:
           files: |
             artifacts/*.tar.gz
             artifacts/*.zip
+            artifacts/*.nupkg
             artifacts/SHA256SUMS.txt

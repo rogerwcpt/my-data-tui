@@ -187,4 +187,78 @@ public sealed class TuiStateTests
         Assert.Equal("code", exe);
         Assert.Equal("--wait", args);
     }
+
+    [Fact]
+    public void SchemaTreeBuilder_FiltersTablesAndColumnsIncrementally()
+    {
+        TableInfo users = new("public", "users", RelationKind.Table,
+        [
+            new ColumnInfo("id", "bigint", false, true, null, 1),
+            new ColumnInfo("email_address", "text", false, false, null, 2),
+        ], []);
+
+        TableInfo orders = new("public", "orders", RelationKind.Table,
+        [
+            new ColumnInfo("id", "bigint", false, true, null, 1),
+            new ColumnInfo("total_cents", "integer", false, false, null, 2),
+        ], []);
+
+        TableInfo events = new("analytics", "events", RelationKind.Table,
+        [
+            new ColumnInfo("id", "bigint", false, true, null, 1),
+        ], []);
+
+        SchemaSnapshot snap = new("app", DateTimeOffset.UtcNow, ["analytics", "public"], [events, orders, users], []);
+
+        // Filtering by column name "email" keeps only public -> users -> email_address
+        SchemaTreeBuilder colFilter = new(snap, "email");
+        IReadOnlyList<SchemaTreeNode> roots = colFilter.GetRootNodes();
+        Assert.Single(roots);
+        Assert.Equal("public", roots[0].SchemaName);
+
+        List<SchemaTreeNode> matchedTables = colFilter.GetChildren(roots[0]).ToList();
+        Assert.Single(matchedTables);
+        Assert.Equal("users", matchedTables[0].Table!.Name);
+
+        List<SchemaTreeNode> matchedCols = colFilter.GetChildren(matchedTables[0]).ToList();
+        Assert.Single(matchedCols);
+        Assert.Equal("email_address", matchedCols[0].Column!.Name);
+    }
+
+    [Fact]
+    public void DdlSummaryFormatter_GeneratesCreateTableWithConstraintsIndexesAndInboundRefs()
+    {
+        TableInfo users = new("public", "users", RelationKind.Table,
+        [
+            new ColumnInfo("id", "bigint", false, true, "nextval('users_id_seq')", 1),
+            new ColumnInfo("email", "text", false, false, null, 2),
+        ],
+        [
+            new IndexInfo("users_pkey", ["id"], true, true),
+            new IndexInfo("idx_users_email", ["email"], true, false),
+        ]);
+
+        TableInfo orders = new("public", "orders", RelationKind.Table,
+        [
+            new ColumnInfo("id", "bigint", false, true, null, 1),
+            new ColumnInfo("user_id", "bigint", false, false, null, 2),
+        ], []);
+
+        ForeignKeyInfo fk = new("fk_orders_user", "public", "orders", ["user_id"], "public", "users", ["id"]);
+        SchemaSnapshot snap = new("app", DateTimeOffset.UtcNow, ["public"], [orders, users], [fk]);
+
+        string usersDdl = DdlSummaryFormatter.FormatTableDdl(snap, users);
+        Assert.Contains("CREATE TABLE public.users (", usersDdl, StringComparison.Ordinal);
+        Assert.Contains("PRIMARY KEY (id)", usersDdl, StringComparison.Ordinal);
+        Assert.Contains("CREATE UNIQUE INDEX idx_users_email ON public.users (email);", usersDdl, StringComparison.Ordinal);
+        Assert.Contains("Referenced by (inbound FKs)", usersDdl, StringComparison.Ordinal);
+
+        string ordersDdl = DdlSummaryFormatter.FormatTableDdl(snap, orders);
+        Assert.Contains("CONSTRAINT fk_orders_user FOREIGN KEY (user_id) REFERENCES public.users (id)", ordersDdl, StringComparison.Ordinal);
+
+        string selectSql = DdlSummaryFormatter.GenerateSelectQuery(users, 50);
+        Assert.Contains("email", selectSql, StringComparison.Ordinal);
+        Assert.Contains("FROM users", selectSql, StringComparison.Ordinal);
+        Assert.Contains("LIMIT 50;", selectSql, StringComparison.Ordinal);
+    }
 }

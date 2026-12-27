@@ -14,6 +14,8 @@ namespace MyDb.Core.Serialization;
 [JsonSerializable(typeof(ConnectionProfile))]
 [JsonSerializable(typeof(IReadOnlyList<ConnectionProfile>))]
 [JsonSerializable(typeof(AppSettings))]
+[JsonSerializable(typeof(WorkspaceState))]
+[JsonSerializable(typeof(SavedQueryTab))]
 [JsonSerializable(typeof(QueryHistoryEntry))]
 [JsonSerializable(typeof(IReadOnlyList<QueryHistoryEntry>))]
 public partial class MyDbJsonContext : JsonSerializerContext;

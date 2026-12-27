@@ -25,27 +25,36 @@ public sealed record SchemaTreeNode(
 }
 
 /// <summary>
-/// TreeBuilder for Terminal.Gui TreeView&lt;SchemaTreeNode&gt; rendering schemas, tables, views, columns (PK/FK/type), and indexes.
+/// TreeBuilder for Terminal.Gui TreeView&lt;SchemaTreeNode&gt; rendering schemas, tables, views,
+/// columns (PK/FK/type), and indexes with optional live incremental substring filtering.
 /// </summary>
 public sealed class SchemaTreeBuilder : ITreeBuilder<SchemaTreeNode>
 {
     private readonly SchemaSnapshot _snapshot;
+    private readonly string _filter;
 
-    public SchemaTreeBuilder(SchemaSnapshot snapshot)
+    public SchemaTreeBuilder(SchemaSnapshot snapshot, string? filter = null)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         _snapshot = snapshot;
+        _filter = filter?.Trim() ?? string.Empty;
     }
 
     public bool SupportsCanExpand => true;
+    public bool HasActiveFilter => _filter.Length > 0;
 
     public IReadOnlyList<SchemaTreeNode> GetRootNodes()
     {
         List<SchemaTreeNode> roots = [];
         foreach (string schema in _snapshot.Schemas)
         {
-            int count = _snapshot.GetTablesInSchema(schema).Count;
-            roots.Add(new SchemaTreeNode(SchemaNodeKind.Schema, $"{schema} ({count})", SchemaName: schema));
+            List<TableInfo> matchingTables = GetFilteredTables(schema);
+            if (HasActiveFilter && matchingTables.Count == 0 && !Matches(schema))
+            {
+                continue;
+            }
+
+            roots.Add(new SchemaTreeNode(SchemaNodeKind.Schema, $"{schema} ({matchingTables.Count})", SchemaName: schema));
         }
 
         return roots;
@@ -55,8 +64,8 @@ public sealed class SchemaTreeBuilder : ITreeBuilder<SchemaTreeNode>
     {
         return toExpand.Kind switch
         {
-            SchemaNodeKind.Schema => toExpand.SchemaName is not null && _snapshot.GetTablesInSchema(toExpand.SchemaName).Count > 0,
-            SchemaNodeKind.Table or SchemaNodeKind.View => toExpand.Table is not null && (toExpand.Table.Columns.Count > 0 || toExpand.Table.Indexes.Count > 0),
+            SchemaNodeKind.Schema => toExpand.SchemaName is not null && GetFilteredTables(toExpand.SchemaName).Count > 0,
+            SchemaNodeKind.Table or SchemaNodeKind.View => toExpand.Table is not null && (GetFilteredColumns(toExpand.Table).Count > 0 || toExpand.Table.Indexes.Count > 0),
             SchemaNodeKind.IndexesFolder => toExpand.Table is not null && toExpand.Table.Indexes.Count > 0,
             _ => false,
         };
@@ -67,7 +76,7 @@ public sealed class SchemaTreeBuilder : ITreeBuilder<SchemaTreeNode>
         switch (forObject.Kind)
         {
             case SchemaNodeKind.Schema when forObject.SchemaName is not null:
-                foreach (TableInfo table in _snapshot.GetTablesInSchema(forObject.SchemaName))
+                foreach (TableInfo table in GetFilteredTables(forObject.SchemaName))
                 {
                     bool isView = table.Kind is RelationKind.View or RelationKind.MaterializedView;
                     string icon = isView ? "👁 " : "▤ ";
@@ -81,7 +90,7 @@ public sealed class SchemaTreeBuilder : ITreeBuilder<SchemaTreeNode>
                 break;
 
             case SchemaNodeKind.Table or SchemaNodeKind.View when forObject.Table is TableInfo tbl:
-                foreach (ColumnInfo col in tbl.Columns)
+                foreach (ColumnInfo col in GetFilteredColumns(tbl))
                 {
                     bool isFk = _snapshot.IsForeignKeyColumn(tbl, col.Name);
                     string marker = (col.IsPrimaryKey, isFk) switch
@@ -100,7 +109,7 @@ public sealed class SchemaTreeBuilder : ITreeBuilder<SchemaTreeNode>
                         Column: col);
                 }
 
-                if (tbl.Indexes.Count > 0)
+                if (tbl.Indexes.Count > 0 && (!HasActiveFilter || Matches(tbl.Name) || Matches(tbl.Schema)))
                 {
                     yield return new SchemaTreeNode(
                         SchemaNodeKind.IndexesFolder,
@@ -127,4 +136,37 @@ public sealed class SchemaTreeBuilder : ITreeBuilder<SchemaTreeNode>
                 break;
         }
     }
+
+    private List<TableInfo> GetFilteredTables(string schema)
+    {
+        IReadOnlyList<TableInfo> all = _snapshot.GetTablesInSchema(schema);
+        if (!HasActiveFilter || Matches(schema))
+        {
+            return [.. all];
+        }
+
+        List<TableInfo> filtered = [];
+        foreach (TableInfo tbl in all)
+        {
+            if (Matches(tbl.Name) || Matches(tbl.FullName) || tbl.Columns.Any(c => Matches(c.Name)))
+            {
+                filtered.Add(tbl);
+            }
+        }
+
+        return filtered;
+    }
+
+    private List<ColumnInfo> GetFilteredColumns(TableInfo table)
+    {
+        if (!HasActiveFilter || Matches(table.Name) || Matches(table.FullName) || Matches(table.Schema))
+        {
+            return [.. table.Columns];
+        }
+
+        return table.Columns.Where(c => Matches(c.Name)).ToList();
+    }
+
+    private bool Matches(string value)
+        => value.Contains(_filter, StringComparison.OrdinalIgnoreCase);
 }

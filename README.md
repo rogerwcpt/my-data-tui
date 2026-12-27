@@ -150,15 +150,18 @@ mydb-cli history --profile local --search orders --limit 20
 | `Ctrl+F` | Find & Replace in active editor |
 | `Ctrl+O` | Open active SQL buffer in `$VISUAL` / `$EDITOR` |
 | `F2` / `F3` / `F4` | Focus Schema Explorer / SQL Editor / Results Grid |
+| `/` (in Schema Tree) | Live-filter schemas, tables, views, and columns (`Esc` clears) |
+| `F10` | Schema quick actions: Generate `SELECT`, Inspect `CREATE TABLE` DDL summary, Copy qualified name |
 | `F5` | Refresh schema explorer in background |
 | `Ctrl+B` | Toggle Schema Explorer sidebar |
-| `F7` | Toggle vertical Cell Inspector (pretty JSON/JSONB + vertical record view) |
 | `F6` | Sort results by active column (Asc → Desc → Natural) |
+| `F7` | Toggle vertical Cell Inspector (pretty JSON/JSONB + vertical record view) |
+| `Ctrl+Y` | Copy selected cell or row as JSON, CSV, or `INSERT INTO ...` (`Ctrl+C` in grid copies cell) |
 | `Ctrl+R` | Searchable query history modal |
 | `Ctrl+E` | Export active results to CSV, JSON, JSONL, or Markdown |
-| `Ctrl+P` | Switch connection profile / Quick Connect |
+| `Ctrl+P` | Profile Manager (Add, Edit, Delete, Test Connection, Quick Connect) |
 | `F8` | Toggle dark / light theme preset |
-| `Ctrl+Q` | Quit |
+| `Ctrl+Q` | Quit (persists open tabs, SQL buffers, and pane layout to `workspace.json`) |
 
 ---
 

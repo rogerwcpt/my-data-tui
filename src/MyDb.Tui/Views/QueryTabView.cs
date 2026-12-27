@@ -54,6 +54,7 @@ public sealed class QueryTabView : View, IAsyncDisposable
     public ResultTableSource TableSource { get; set; } = ResultTableSource.Empty;
     public bool IsRunning { get; set; }
     public string StatusSummary { get; set; } = "Ready";
+    public string? LastExecutedSql { get; set; }
 
     public void AttachProfile(ConnectionProfile profile, string? passwordOverride = null)
     {

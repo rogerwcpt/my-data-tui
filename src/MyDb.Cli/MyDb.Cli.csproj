@@ -3,6 +3,13 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>mydb-cli</AssemblyName>
     <IsAotCompatible>true</IsAotCompatible>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>mydb-cli</ToolCommandName>
+    <PackageId>MyDb.Cli</PackageId>
+    <Version>0.1.1</Version>
+    <Description>Headless PostgreSQL CLI with FK-aware JOIN completion sharing profiles with mydb TUI.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/rogerwcpt/my-data-tui</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\MyDb.Core\MyDb.Core.csproj" />

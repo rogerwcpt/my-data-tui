@@ -144,22 +144,18 @@ Enforcement:
 | **M2** | Schema Graph & FK-Aware Completion | **Done** | `MyDb.Schema` (`SchemaSnapshot`, `SchemaCache`), `PostgresSchemaIntrospector` (3 bulk `pg_catalog` queries), `MyDb.Completion` (lexer, splitter, scope, FK `JOIN`/`ON` ranker), `mydb-cli schema` & `complete`, 72 fixtures + `< 5 ms` 200-table benchmark. |
 | **M3** | TUI Shell, Editor & Results Grid | **Done** | `MyDb.Tui` (`mydb`) on `Terminal.Gui` v2.6 + `Terminal.Gui.Editor` 2.5.7, embedded `PostgreSql.xshd`, FK completion popover (`Ctrl+Space`), virtualized sortable grid (`F6`), vertical JSONB Cell Inspector (`F7`), destructive modal, 7 headless unit tests. |
 | **M4** | Polish, Guardrails, Docs & Release CI | **Done** | `Ctrl+R` history search, `Ctrl+E` export dialog, `Ctrl+O` `$EDITOR` handoff, read-only/prod badges, `F8` dark/light toggle, `README.md` with live screenshots, tag-triggered `.github/workflows/release.yml`. |
+| **M5** | Dogfooding Polish & Release Distribution | **Done** | `WorkspaceStore` (`workspace.json` tab/caret/pane/profile restore), Schema Explorer `/` live filter + `F10` quick actions & `CREATE TABLE` DDL summary (`DdlSummaryFormatter`), `Ctrl+Y`/`Ctrl+C` clipboard & Copy-as-`INSERT` (`ResultClipboardFormatter`), in-app Profile Manager + live `Test Connection`, verified 13 MB Native AOT `mydb-cli`, `dotnet tool` pack, and Homebrew formula template (`packaging/homebrew/mydb.rb`). |
 
-> **Total verified as of `8edb486`**: 118/118 headless unit tests + 5/5 live PostgreSQL 17 integration tests passing with 0 warnings; live TUI verified against PostgreSQL 17 in `tmux` with screenshots in `docs/screenshots/`.
+> **Total verified**: 126/126 headless unit tests + 5/5 live PostgreSQL 17 integration tests passing with 0 warnings; `mydb-cli` Native AOT publish verified (`13 MB`).
 
 ---
 
-## 5. What's Next — Post-v0.1.0 Roadmap (M5–M8)
+## 5. What's Next — Post-v0.1.1 Roadmap (M6–M8)
 
-### Phase 5 (M5 — v0.1.1): Dogfooding Polish & Release Distribution *(Recommended Next)*
-High-impact daily-driver improvements and shipping the first public release:
-- [ ] **Cut & verify `v0.1.0` release**: Tag `v0.1.0`, verify GitHub Actions self-contained binaries (`linux-x64`, `osx-arm64`, `win-x64`) + `SHA256SUMS.txt`, verify `mydb-cli` Native AOT publish (`PublishAot=true`), and add a Homebrew formula / `dotnet tool` package.
-- [ ] **Workspace session persistence**: Save & restore open query tabs, unsaved SQL buffers, and last connected profile in `~/.config/mydb/workspace.json`.
-- [ ] **Schema Explorer filter & quick actions**: Incremental `/` filter on the schema tree, plus quick actions on selected tables/views (Generate `SELECT`, Copy qualified name, Inspect `CREATE TABLE` DDL summary).
-- [ ] **Results grid clipboard actions**: Copy selected cell, copy row as CSV/JSON, and Copy-as-`INSERT` statement.
-- [ ] **In-app Profile Manager UI**: Add/edit/test/delete profiles directly in the TUI (still enforcing no plaintext passwords).
+### Phase 5.1 (Release Tagging)
+- [ ] Push a git tag (`git tag v0.1.1 && git push origin v0.1.1`) to publish GitHub Release binaries + `SHA256SUMS.txt` and populate checksums in `packaging/homebrew/mydb.rb`.
 
-### Phase 6 (M6 — v0.2.0): Power Querying & Deep PostgreSQL
+### Phase 6 (M6 — v0.2.0): Power Querying & Deep PostgreSQL *(Recommended Next)*
 - [ ] **Transaction state indicator**: Show per-tab transaction state (`IDLE` / `IN TX` / `TX ABORTED`) in the header bar with quick `COMMIT` / `ROLLBACK` shortcuts.
 - [ ] **Query Plan Visualizer (`EXPLAIN`)**: Run `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` via shortcut and render a collapsible cost/node tree in the bottom pane.
 - [ ] **Server-side pagination ("Fetch Next Page")**: Stream beyond the initial 1,000-row cap on demand without re-running the query.

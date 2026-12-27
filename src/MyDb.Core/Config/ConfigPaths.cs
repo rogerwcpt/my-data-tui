@@ -36,4 +36,7 @@ public static class ConfigPaths
 
     public static string GetHistoryPath(string? configDirectory = null)
         => Path.Combine(configDirectory ?? GetConfigDirectory(), "history.jsonl");
+
+    public static string GetWorkspacePath(string? configDirectory = null)
+        => Path.Combine(configDirectory ?? GetConfigDirectory(), "workspace.json");
 }

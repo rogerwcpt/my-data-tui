@@ -1,5 +1,6 @@
 using MyDb.Completion;
 using MyDb.Core.Config;
+using MyDb.Core.Export;
 using MyDb.Core.History;
 using MyDb.Core.Models;
 using MyDb.Core.Safety;
@@ -19,15 +20,21 @@ namespace MyDb.Tui.Views;
 
 /// <summary>
 /// Main three-pane DataGrip-inspired TUI workspace:
-/// Collapsible Schema Explorer (left), Multi-tab SQL Editor (top-right),
+/// Collapsible Schema Explorer with live '/' filter (left), Multi-tab SQL Editor (top-right),
 /// Virtualized Results Grid + Toggleable Vertical Cell Inspector (bottom-right).
 /// </summary>
 public sealed class MainWindow : Window
 {
+    private const string WelcomeSql =
+        "-- Write PostgreSQL SQL here. Press Ctrl+Space for FK-aware JOIN completion.\n" +
+        "-- Press Ctrl+Enter or F9 to execute the statement at caret.\n" +
+        "SELECT 1 AS hello;\n";
+
     private readonly IApplication _app;
     private readonly ProfileStore _profileStore;
     private readonly SettingsStore _settingsStore;
     private readonly HistoryStore _historyStore;
+    private readonly WorkspaceStore _workspaceStore;
     private readonly PostgresQueryExecutor _pooledExecutor;
     private readonly PostgresSchemaIntrospector _introspector;
     private readonly SchemaCache _schemaCache = new();
@@ -38,12 +45,14 @@ public sealed class MainWindow : Window
     private ConnectionProfile? _activeProfile;
     private string? _activePasswordOverride;
     private IReadOnlyDictionary<(string TableA, string TableB), int>? _recentJoinPairs;
+    private SchemaSnapshot _currentSnapshot = SchemaSnapshot.Empty;
 
     private readonly View _headerBar;
     private readonly Label _profileBadgeLabel;
     private readonly Label _statusInfoLabel;
 
     private readonly FrameView _schemaPane;
+    private readonly TextField _schemaFilterField;
     private readonly TreeView<SchemaTreeNode> _schemaTree;
 
     private readonly View _rightContainer;
@@ -71,11 +80,14 @@ public sealed class MainWindow : Window
         _profileStore = new ProfileStore(configDirectory);
         _settingsStore = new SettingsStore(configDirectory);
         _historyStore = new HistoryStore(configDirectory);
+        _workspaceStore = new WorkspaceStore(configDirectory);
         _pooledExecutor = new PostgresQueryExecutor();
         _introspector = new PostgresSchemaIntrospector(_pooledExecutor);
 
         _settings = _settingsStore.Load();
-        _inspectorVisible = _settings.InspectorVisible;
+        WorkspaceState savedWorkspace = _workspaceStore.Load();
+        _schemaVisible = savedWorkspace.SchemaVisible;
+        _inspectorVisible = savedWorkspace.Tabs.Count > 0 ? savedWorkspace.InspectorVisible : _settings.InspectorVisible;
 
         ProfileLoadResult loadResult = _profileStore.Load();
         _profilesConfig = loadResult.Config;
@@ -125,32 +137,81 @@ public sealed class MainWindow : Window
 
         _headerBar.Add(_profileBadgeLabel, _statusInfoLabel);
 
-        // Left pane: Collapsible Schema Explorer
+        // Left pane: Collapsible Schema Explorer with '/' incremental filter bar
         _schemaPane = new FrameView
         {
-            Title = "Schema (F5)",
+            Title = "Schema (F5 | /: Filter | F10: Actions)",
             X = 0,
             Y = 1,
             Width = Dim.Percent(24),
             Height = Dim.Fill(1),
+            Visible = _schemaVisible,
+            CanFocus = true,
+        };
+
+        Label filterLbl = new()
+        {
+            Text = "/",
+            X = 0,
+            Y = 0,
+            Width = 1,
+            Height = 1,
+        };
+
+        _schemaFilterField = new TextField
+        {
+            X = 1,
+            Y = 0,
+            Width = Dim.Fill(),
+            Height = 1,
             CanFocus = true,
         };
 
         _schemaTree = new TreeView<SchemaTreeNode>
         {
             X = 0,
-            Y = 0,
+            Y = 1,
             Width = Dim.Fill(),
             Height = Dim.Fill(),
             CanFocus = true,
         };
+
+        _schemaFilterField.TextChanged += (_, _) => RebuildSchemaTree();
+        _schemaFilterField.KeyDown += (_, key) =>
+        {
+            if (key == Key.Enter || key == Key.CursorDown)
+            {
+                key.Handled = true;
+                _schemaTree.SetFocus();
+            }
+            else if (key == Key.Esc)
+            {
+                key.Handled = true;
+                _schemaFilterField.Text = string.Empty;
+                _schemaTree.SetFocus();
+            }
+        };
+
         _schemaTree.Accepting += OnSchemaNodeActivated;
-        _schemaPane.Add(_schemaTree);
+        _schemaTree.KeyDown += (_, key) =>
+        {
+            if (key.AsRune.Value == '/')
+            {
+                key.Handled = true;
+                _schemaFilterField.SetFocus();
+            }
+            else if (key == Key.F10)
+            {
+                key.Handled = true;
+                OpenSchemaActionsModal();
+            }
+        };
+        _schemaPane.Add(filterLbl, _schemaFilterField, _schemaTree);
 
         // Right container: Top Editor + Bottom Results/Inspector
         _rightContainer = new View
         {
-            X = Pos.Right(_schemaPane),
+            X = _schemaVisible ? Pos.Right(_schemaPane) : 0,
             Y = 1,
             Width = Dim.Fill(),
             Height = Dim.Fill(1),
@@ -180,7 +241,7 @@ public sealed class MainWindow : Window
 
         _resultsFrame = new FrameView
         {
-            Title = "Results (F6: Sort | F7: Inspector | Ctrl+E: Export)",
+            Title = "Results (F6: Sort | F7: Inspector | Ctrl+Y: Copy | Ctrl+E: Export)",
             X = 0,
             Y = Pos.Bottom(_editorFrame),
             Width = Dim.Fill(),
@@ -192,7 +253,7 @@ public sealed class MainWindow : Window
         {
             X = 0,
             Y = 0,
-            Width = _inspectorVisible ? Dim.Percent(60) : Dim.Fill(),
+            Width = _inspectorVisible ? Dim.Percent(58) : Dim.Fill(),
             Height = Dim.Fill(),
             NullSymbol = "NULL",
             FullRowSelect = false,
@@ -200,6 +261,14 @@ public sealed class MainWindow : Window
             Table = ResultTableSource.Empty,
         };
         _resultsTable.ValueChanged += (_, _) => UpdateInspectorForSelection();
+        _resultsTable.KeyDown += (_, key) =>
+        {
+            if (key == Key.C.WithCtrl)
+            {
+                key.Handled = true;
+                QuickCopySelectedCell();
+            }
+        };
 
         _inspectorFrame = new FrameView
         {
@@ -229,7 +298,7 @@ public sealed class MainWindow : Window
         _resultsFrame.Add(_resultsTable, _inspectorFrame);
         _rightContainer.Add(_editorFrame, _resultsFrame);
 
-        // Bottom StatusBar with shortcuts (compact single labels so all shortcuts fit on one row)
+        // Bottom StatusBar with compact single labels so all shortcuts fit on one row
         _statusBar = new StatusBar(
         [
             new Shortcut(Key.F9, "Run", () => _ = ExecuteActiveTabAsync()),
@@ -237,6 +306,7 @@ public sealed class MainWindow : Window
             new Shortcut(Key.F5, "Schema", () => _ = RefreshSchemaAsync()),
             new Shortcut(Key.B.WithCtrl, "Tree", ToggleSchemaPane),
             new Shortcut(Key.F7, "Inspect", ToggleInspectorPane),
+            new Shortcut(Key.Y.WithCtrl, "Copy", OpenCopyModal),
             new Shortcut(Key.R.WithCtrl, "History", OpenHistoryModal),
             new Shortcut(Key.E.WithCtrl, "Export", OpenExportModal),
             new Shortcut(Key.P.WithCtrl, "Profile", OpenProfilePicker),
@@ -248,8 +318,8 @@ public sealed class MainWindow : Window
 
         Add(_headerBar, _schemaPane, _rightContainer, _statusBar);
 
-        // Create initial query tab
-        AddNewTab("-- Write PostgreSQL SQL here. Press Ctrl+Space for FK-aware JOIN completion.\n-- Press Ctrl+Enter or F9 to execute the statement at caret.\nSELECT 1 AS hello;\n");
+        // Restore saved workspace tabs (or open initial starter tab)
+        RestoreSavedTabs(savedWorkspace);
 
         // Focus SQL editor as soon as the window starts running
         IsRunningChanged += (_, args) =>
@@ -263,8 +333,14 @@ public sealed class MainWindow : Window
         // Handle global workspace shortcuts via KeyDown
         KeyDown += OnWorkspaceKeyDown;
 
-        // Auto-connect to requested or default profile once UI initializes
-        ConnectionProfile? initialProfile = ProfileStore.ResolveProfile(_profilesConfig, initialProfileName);
+        // Auto-connect to requested CLI profile, last saved workspace profile, or defaultProfile
+        string? targetProfileName = !string.IsNullOrWhiteSpace(initialProfileName)
+            ? initialProfileName
+            : savedWorkspace.LastProfileName;
+
+        ConnectionProfile? initialProfile = ProfileStore.ResolveProfile(_profilesConfig, targetProfileName)
+            ?? ProfileStore.ResolveProfile(_profilesConfig, requestedName: null);
+
         if (initialProfile is not null)
         {
             ConnectProfile(initialProfile, promptPasswordIfMissing: false);
@@ -276,6 +352,53 @@ public sealed class MainWindow : Window
     }
 
     private QueryTabView? ActiveTab => _editorTabs.Value as QueryTabView ?? _tabs.FirstOrDefault();
+
+    private void RestoreSavedTabs(WorkspaceState saved)
+    {
+        if (saved.Tabs.Count == 0)
+        {
+            AddNewTab(WelcomeSql);
+            return;
+        }
+
+        foreach (SavedQueryTab item in saved.Tabs)
+        {
+            QueryTabView tab = AddNewTab(item.Sql, customTitle: item.Title, persist: false);
+            int maxOffset = tab.Editor.Document?.TextLength ?? item.Sql.Length;
+            tab.Editor.CaretOffset = Math.Clamp(item.CaretOffset, 0, maxOffset);
+        }
+
+        int activeIdx = Math.Clamp(saved.ActiveTabIndex, 0, _tabs.Count - 1);
+        _editorTabs.Value = _tabs[activeIdx];
+        SyncActiveTabToResults();
+    }
+
+    private void SaveWorkspaceState()
+    {
+        try
+        {
+            int activeIdx = ActiveTab is QueryTabView current ? Math.Max(0, _tabs.IndexOf(current)) : 0;
+            List<SavedQueryTab> savedTabs = _tabs.Select(t => new SavedQueryTab
+            {
+                Title = t.Title ?? "Query",
+                Sql = t.Editor.Text ?? string.Empty,
+                CaretOffset = t.Editor.CaretOffset,
+            }).ToList();
+
+            _workspaceStore.Save(new WorkspaceState
+            {
+                LastProfileName = _activeProfile?.Name,
+                ActiveTabIndex = activeIdx,
+                SchemaVisible = _schemaVisible,
+                InspectorVisible = _inspectorVisible,
+                Tabs = savedTabs,
+            });
+        }
+        catch (IOException)
+        {
+            // Never crash UI on best-effort workspace persistence failure.
+        }
+    }
 
     private void OnWorkspaceKeyDown(object? sender, Key key)
     {
@@ -351,14 +474,22 @@ public sealed class MainWindow : Window
         {
             key.Handled = true;
             ToggleTheme();
+            return;
+        }
+
+        if (key == Key.F10)
+        {
+            key.Handled = true;
+            OpenSchemaActionsModal();
         }
     }
 
-    private void AddNewTab(string? initialSql = null)
+    private QueryTabView AddNewTab(string? initialSql = null, string? customTitle = null, bool persist = true)
     {
         _tabCounter++;
+        string title = string.IsNullOrWhiteSpace(customTitle) ? $"Query {_tabCounter}" : customTitle;
         QueryTabView tab = new(
-            title: $"Query {_tabCounter}",
+            title: title,
             completionProvider: _completionProvider,
             profile: _activeProfile,
             passwordOverride: _activePasswordOverride,
@@ -369,6 +500,13 @@ public sealed class MainWindow : Window
         _editorTabs.Value = tab;
         tab.Editor.SetFocus();
         SyncActiveTabToResults();
+
+        if (persist)
+        {
+            SaveWorkspaceState();
+        }
+
+        return tab;
     }
 
     private void CloseActiveTab()
@@ -388,6 +526,8 @@ public sealed class MainWindow : Window
             _editorTabs.Value = _tabs[^1];
             SyncActiveTabToResults();
         }
+
+        SaveWorkspaceState();
     }
 
     private void OpenProfilePicker()
@@ -395,10 +535,12 @@ public sealed class MainWindow : Window
         ProfileLoadResult reloaded = _profileStore.Load();
         _profilesConfig = reloaded.Config;
 
-        ConnectionProfile? chosen = ProfilePickerDialog.Show(_app, _profilesConfig.Profiles);
-        if (chosen is not null)
+        ProfilePickerOutcome outcome = ProfilePickerDialog.Show(_app, _profileStore, _profilesConfig, _pooledExecutor);
+        _profilesConfig = outcome.UpdatedConfig;
+
+        if (outcome.SelectedProfile is not null)
         {
-            ConnectProfile(chosen, promptPasswordIfMissing: true);
+            ConnectProfile(outcome.SelectedProfile, promptPasswordIfMissing: true);
         }
     }
 
@@ -419,6 +561,7 @@ public sealed class MainWindow : Window
         }
 
         UpdateHeaderBadge();
+        SaveWorkspaceState();
         SetStatus($"Connected profile '{profile.Name}' ({profile.Host}:{profile.Port}/{profile.Database}). Loading schema...");
         _ = RefreshSchemaAsync();
     }
@@ -439,7 +582,6 @@ public sealed class MainWindow : Window
         _profileBadgeLabel.Text = $" [{_activeProfile.Name} • {modeTag}] ";
         Title = $"mydb — {_activeProfile.Name} ({_activeProfile.Database}) [{modeTag}]";
 
-        // Visually distinguish prod / red / read-only profiles with a high-contrast accent Scheme.
         bool isAlert = _activeProfile.ReadOnly ||
                        string.Equals(colorTag, "RED", StringComparison.OrdinalIgnoreCase);
 
@@ -470,20 +612,9 @@ public sealed class MainWindow : Window
 
             _app.Invoke(() =>
             {
-                SchemaTreeBuilder builder = new(snapshot);
-                _schemaTree.TreeBuilder = builder;
-                _schemaTree.ClearObjects();
-                IReadOnlyList<SchemaTreeNode> roots = builder.GetRootNodes();
-                _schemaTree.AddObjects(roots);
-                SchemaTreeNode? publicNode = roots.FirstOrDefault(r =>
-                    string.Equals(r.SchemaName, "public", StringComparison.OrdinalIgnoreCase));
-                if (publicNode is not null)
-                {
-                    _schemaTree.Expand(publicNode);
-                }
-
-                _schemaTree.RebuildTree();
-                _schemaPane.Title = $"Schema ({snapshot.Tables.Count} objs) [F5]";
+                _currentSnapshot = snapshot;
+                RebuildSchemaTree();
+                _schemaPane.Title = $"Schema ({snapshot.Tables.Count} objs) [F5 | /]";
                 SetStatus($"Schema ready: {snapshot.Schemas.Count} schema(s), {snapshot.Tables.Count} relation(s), {snapshot.ForeignKeys.Count} FK(s).");
             });
         }
@@ -491,6 +622,44 @@ public sealed class MainWindow : Window
         {
             _app.Invoke(() => SetStatus($"Schema refresh failed: {ex.Message}"));
         }
+    }
+
+    private void RebuildSchemaTree()
+    {
+        string? filter = _schemaFilterField.Text;
+        SchemaTreeBuilder builder = new(_currentSnapshot, filter);
+        _schemaTree.TreeBuilder = builder;
+        _schemaTree.ClearObjects();
+
+        IReadOnlyList<SchemaTreeNode> roots = builder.GetRootNodes();
+        _schemaTree.AddObjects(roots);
+
+        if (builder.HasActiveFilter)
+        {
+            foreach (SchemaTreeNode root in roots)
+            {
+                _schemaTree.Expand(root);
+                foreach (SchemaTreeNode tblNode in builder.GetChildren(root))
+                {
+                    if (tblNode.Table is not null &&
+                        !tblNode.Table.Name.Contains(filter!, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _schemaTree.Expand(tblNode);
+                    }
+                }
+            }
+        }
+        else
+        {
+            SchemaTreeNode? publicNode = roots.FirstOrDefault(r =>
+                string.Equals(r.SchemaName, "public", StringComparison.OrdinalIgnoreCase));
+            if (publicNode is not null)
+            {
+                _schemaTree.Expand(publicNode);
+            }
+        }
+
+        _schemaTree.RebuildTree();
     }
 
     private async Task ExecuteActiveTabAsync()
@@ -551,7 +720,9 @@ public sealed class MainWindow : Window
             }
         }
 
+        SaveWorkspaceState();
         tab.IsRunning = true;
+        tab.LastExecutedSql = sql;
         ConnectionProfile profile = _activeProfile;
         PostgresTabSession session = tab.Session;
         QueryExecutionOptions options = new(
@@ -642,7 +813,7 @@ public sealed class MainWindow : Window
         QueryTabView? tab = ActiveTab;
         ResultTableSource source = tab?.TableSource ?? ResultTableSource.Empty;
         _resultsTable.Table = source;
-        _resultsFrame.Title = $"Results — {tab?.StatusSummary ?? "Ready"} (F6: Sort | F7: Inspector)";
+        _resultsFrame.Title = $"Results — {tab?.StatusSummary ?? "Ready"} (F6: Sort | F7: Inspector | Ctrl+Y: Copy)";
         UpdateInspectorForSelection();
     }
 
@@ -670,6 +841,52 @@ public sealed class MainWindow : Window
         SetStatus($"Sorted by '{tab.TableSource.Result.Columns[col].Name}' ({tab.TableSource.SortDirection}).");
     }
 
+    private void QuickCopySelectedCell()
+    {
+        QueryTabView? tab = ActiveTab;
+        if (tab is null || tab.TableSource.Columns == 0 || tab.TableSource.Rows == 0)
+        {
+            SetStatus("No cell selected to copy.");
+            return;
+        }
+
+        System.Drawing.Point selected = _resultsTable.Value?.SelectedCell ?? new System.Drawing.Point(0, 0);
+        string?[]? row = tab.TableSource.GetRawRow(selected.Y);
+        if (row is null)
+        {
+            return;
+        }
+
+        string text = ResultClipboardFormatter.FormatCell(tab.TableSource.Result.Columns, row, selected.X);
+        bool ok = _app.Clipboard?.TrySetClipboardData(text) ?? false;
+        SetStatus(ok
+            ? $"Copied cell value ({text.Length} chars) to clipboard."
+            : "Clipboard unavailable in this terminal.");
+    }
+
+    private void OpenCopyModal()
+    {
+        QueryTabView? tab = ActiveTab;
+        if (tab is null || tab.TableSource.Columns == 0 || tab.TableSource.Rows == 0)
+        {
+            SetStatus("No query results in active tab to copy.");
+            return;
+        }
+
+        System.Drawing.Point selected = _resultsTable.Value?.SelectedCell ?? new System.Drawing.Point(0, 0);
+        (_, string? message) = CopyResultsDialog.Show(
+            _app,
+            tab.TableSource,
+            selected.Y,
+            selected.X,
+            tab.LastExecutedSql ?? tab.GetExecutableSql());
+
+        if (!string.IsNullOrEmpty(message))
+        {
+            SetStatus(message);
+        }
+    }
+
     private void OnSchemaNodeActivated(object? sender, CommandEventArgs args)
     {
         SchemaTreeNode? node = _schemaTree.SelectedObject;
@@ -682,10 +899,7 @@ public sealed class MainWindow : Window
         switch (node.Kind)
         {
             case SchemaNodeKind.Table or SchemaNodeKind.View when node.Table is TableInfo tbl:
-                string refName = tbl.Schema.Equals("public", StringComparison.OrdinalIgnoreCase)
-                    ? tbl.Name
-                    : tbl.FullName;
-                tab.InsertTextAtCaret($"SELECT * FROM {refName} LIMIT 100;\n");
+                tab.InsertTextAtCaret(DdlSummaryFormatter.GenerateSelectQuery(tbl, 100));
                 tab.Editor.SetFocus();
                 args.Handled = true;
                 break;
@@ -698,11 +912,61 @@ public sealed class MainWindow : Window
         }
     }
 
+    private void OpenSchemaActionsModal()
+    {
+        SchemaTreeNode? node = _schemaTree.SelectedObject;
+        if (node is null)
+        {
+            SetStatus("Select a table, view, or column in Schema Explorer (F2) first.");
+            return;
+        }
+
+        SchemaQuickAction action = SchemaActionDialog.Show(_app, node);
+        if (action == SchemaQuickAction.None)
+        {
+            return;
+        }
+
+        switch (action)
+        {
+            case SchemaQuickAction.GenerateSelect when node.Table is TableInfo tbl && ActiveTab is QueryTabView tab:
+                tab.InsertTextAtCaret(DdlSummaryFormatter.GenerateSelectQuery(tbl, 100));
+                tab.Editor.SetFocus();
+                SetStatus($"Generated SELECT query for {tbl.FullName}.");
+                break;
+
+            case SchemaQuickAction.InspectDdlSummary when node.Table is TableInfo ddlTbl:
+                string ddl = DdlSummaryFormatter.FormatTableDdl(_currentSnapshot, ddlTbl);
+                AddNewTab(ddl, customTitle: $"DDL: {ddlTbl.Name}");
+                SetStatus($"Opened DDL summary for {ddlTbl.FullName}.");
+                break;
+
+            case SchemaQuickAction.CopyQualifiedName:
+                string qualified = node.Kind switch
+                {
+                    SchemaNodeKind.Column when node.Table is not null && node.Column is not null => $"{node.Table.Name}.{node.Column.Name}",
+                    SchemaNodeKind.Table or SchemaNodeKind.View when node.Table is not null => node.Table.FullName,
+                    _ => node.SchemaName ?? node.DisplayText,
+                };
+                bool copied = _app.Clipboard?.TrySetClipboardData(qualified) ?? false;
+                SetStatus(copied ? $"Copied '{qualified}' to clipboard." : $"Qualified name: {qualified}");
+                break;
+
+            case SchemaQuickAction.InsertIdentifier when ActiveTab is QueryTabView activeTab:
+                string ident = node.Column?.Name ?? node.Table?.Name ?? node.SchemaName ?? string.Empty;
+                activeTab.InsertTextAtCaret(ident);
+                activeTab.Editor.SetFocus();
+                SetStatus($"Inserted '{ident}'.");
+                break;
+        }
+    }
+
     private void ToggleSchemaPane()
     {
         _schemaVisible = !_schemaVisible;
         _schemaPane.Visible = _schemaVisible;
         _rightContainer.X = _schemaVisible ? Pos.Right(_schemaPane) : 0;
+        SaveWorkspaceState();
         SetNeedsLayout();
     }
 
@@ -712,6 +976,7 @@ public sealed class MainWindow : Window
         _inspectorFrame.Visible = _inspectorVisible;
         _resultsTable.Width = _inspectorVisible ? Dim.Percent(58) : Dim.Fill();
         UpdateInspectorForSelection();
+        SaveWorkspaceState();
         SetNeedsLayout();
     }
 
@@ -771,6 +1036,7 @@ public sealed class MainWindow : Window
             tab.Editor.Text = updated;
             int maxOffset = tab.Editor.Document?.TextLength ?? updated.Length;
             tab.Editor.CaretOffset = Math.Min(tab.Editor.CaretOffset, maxOffset);
+            SaveWorkspaceState();
             SetStatus("Synced buffer from external $EDITOR.");
         }
         else if (!string.IsNullOrEmpty(error))
@@ -819,6 +1085,7 @@ public sealed class MainWindow : Window
 
     private void RequestQuit()
     {
+        SaveWorkspaceState();
         _app.RequestStop(this);
     }
 
@@ -826,6 +1093,8 @@ public sealed class MainWindow : Window
     {
         if (disposing)
         {
+            SaveWorkspaceState();
+
             List<QueryTabView> tabsCopy = [.. _tabs];
             PostgresQueryExecutor executor = _pooledExecutor;
             _ = Task.Run(async () =>
