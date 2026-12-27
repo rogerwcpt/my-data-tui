@@ -17,14 +17,16 @@ public enum SortDirection
 /// </summary>
 public sealed class ResultTableSource : ITableSource
 {
-    private readonly QueryResult _result;
+    private QueryResult _result;
+    private readonly List<string?[]> _rows;
     private int[] _rowOrder;
 
     public ResultTableSource(QueryResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
-        _result = result;
-        _rowOrder = new int[result.Rows.Count];
+        _rows = [.. result.Rows];
+        _result = result with { Rows = _rows };
+        _rowOrder = new int[_rows.Count];
         for (int i = 0; i < _rowOrder.Length; i++)
         {
             _rowOrder[i] = i;
@@ -39,6 +41,38 @@ public sealed class ResultTableSource : ITableSource
 
     public int Rows => _rowOrder.Length;
     public int Columns => _result.Columns.Count;
+
+    public void AppendPage(QueryResult nextPage)
+    {
+        ArgumentNullException.ThrowIfNull(nextPage);
+        if (nextPage.Rows.Count == 0)
+        {
+            _result = _result with { WasTruncated = nextPage.WasTruncated };
+            return;
+        }
+
+        int oldCount = _rows.Count;
+        _rows.AddRange(nextPage.Rows);
+        _result = _result with
+        {
+            Rows = _rows,
+            WasTruncated = nextPage.WasTruncated,
+            ElapsedMs = _result.ElapsedMs + nextPage.ElapsedMs,
+        };
+
+        int[] newOrder = new int[_rows.Count];
+        Array.Copy(_rowOrder, newOrder, oldCount);
+        for (int i = oldCount; i < _rows.Count; i++)
+        {
+            newOrder[i] = i;
+        }
+
+        _rowOrder = newOrder;
+        if (SortDirection != SortDirection.None && SortColumnIndex >= 0)
+        {
+            ApplySort();
+        }
+    }
 
     public string[] ColumnNames
     {

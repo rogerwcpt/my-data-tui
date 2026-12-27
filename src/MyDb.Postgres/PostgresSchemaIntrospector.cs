@@ -5,7 +5,8 @@ using Npgsql;
 namespace MyDb.Postgres;
 
 /// <summary>
-/// Introspects PostgreSQL metadata via 3 bulk pg_catalog round-trips into an immutable SchemaSnapshot.
+/// Introspects PostgreSQL metadata (schemas, tables, partitioned tables, views, columns, PKs, FKs,
+/// indexes, functions/procedures, enums, sequences, and triggers) in 3 bulk pg_catalog round-trips.
 /// </summary>
 public sealed class PostgresSchemaIntrospector
 {
@@ -109,6 +110,77 @@ public sealed class PostgresSchemaIntrospector
         ORDER BY n.nspname, t.relname, ic.relname;
         """;
 
+    private const string FunctionsSql = """
+        SELECT n.nspname AS schema_name,
+               p.proname AS func_name,
+               pg_catalog.pg_get_function_identity_arguments(p.oid) AS args,
+               CASE WHEN p.prokind = 'p' THEN 'void' ELSE pg_catalog.pg_get_function_result(p.oid) END AS ret_type,
+               l.lanname AS lang,
+               (p.prokind = 'p') AS is_proc
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+        JOIN pg_catalog.pg_language l ON l.oid = p.prolang
+        WHERE p.prokind IN ('f', 'p')
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg_toast%'
+          AND n.nspname NOT LIKE 'pg_temp%'
+        ORDER BY n.nspname, p.proname, args;
+        """;
+
+    private const string EnumsSql = """
+        SELECT n.nspname AS schema_name,
+               t.typname AS enum_name,
+               ARRAY_AGG(e.enumlabel ORDER BY e.enumsortorder) AS labels
+        FROM pg_catalog.pg_type t
+        JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+        JOIN pg_catalog.pg_enum e ON e.enumtypid = t.oid
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg_toast%'
+          AND n.nspname NOT LIKE 'pg_temp%'
+        GROUP BY n.nspname, t.typname
+        ORDER BY n.nspname, t.typname;
+        """;
+
+    private const string SequencesSql = """
+        SELECT n.nspname AS schema_name,
+               c.relname AS seq_name,
+               pg_catalog.format_type(s.seqtypid, NULL) AS data_type
+        FROM pg_catalog.pg_sequence s
+        JOIN pg_catalog.pg_class c ON c.oid = s.seqrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg_toast%'
+          AND n.nspname NOT LIKE 'pg_temp%'
+        ORDER BY n.nspname, c.relname;
+        """;
+
+    private const string TriggersSql = """
+        SELECT n.nspname AS schema_name,
+               c.relname AS table_name,
+               t.tgname AS trigger_name,
+               CASE
+                   WHEN (t.tgtype & 2) <> 0 THEN 'BEFORE'
+                   WHEN (t.tgtype & 64) <> 0 THEN 'INSTEAD OF'
+                   ELSE 'AFTER'
+               END AS timing,
+               CONCAT_WS(' OR ',
+                   CASE WHEN (t.tgtype & 4) <> 0 THEN 'INSERT' END,
+                   CASE WHEN (t.tgtype & 8) <> 0 THEN 'DELETE' END,
+                   CASE WHEN (t.tgtype & 16) <> 0 THEN 'UPDATE' END,
+                   CASE WHEN (t.tgtype & 32) <> 0 THEN 'TRUNCATE' END
+               ) AS events,
+               p.proname AS func_name
+        FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+        WHERE NOT t.tgisinternal
+          AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+          AND n.nspname NOT LIKE 'pg_toast%'
+          AND n.nspname NOT LIKE 'pg_temp%'
+        ORDER BY n.nspname, c.relname, t.tgname;
+        """;
+
     private readonly PostgresQueryExecutor _executor;
 
     public PostgresSchemaIntrospector(PostgresQueryExecutor executor)
@@ -145,6 +217,7 @@ public sealed class PostgresSchemaIntrospector
                     string relKind = reader.GetString(2);
                     RelationKind kind = relKind switch
                     {
+                        "p" => RelationKind.PartitionedTable,
                         "v" => RelationKind.View,
                         "m" => RelationKind.MaterializedView,
                         "f" => RelationKind.ForeignTable,
@@ -180,11 +253,24 @@ public sealed class PostgresSchemaIntrospector
             }
         }
 
-        // Round-trip 3: foreign keys + indexes (combined batch on same connection)
+        // Round-trip 3: FKs, indexes, functions/procedures, enums, sequences, triggers (single batched command)
         List<ForeignKeyInfo> foreignKeys = [];
         Dictionary<string, List<IndexInfo>> indexesByTable = new(StringComparer.OrdinalIgnoreCase);
+        List<FunctionInfo> functions = [];
+        List<EnumTypeInfo> enums = [];
+        List<SequenceInfo> sequences = [];
+        List<TriggerInfo> triggers = [];
 
-        await using (NpgsqlCommand cmd = new(ForeignKeysSql + "\n" + IndexesSql, conn))
+        string batchSql = string.Join(
+            "\n",
+            ForeignKeysSql,
+            IndexesSql,
+            FunctionsSql,
+            EnumsSql,
+            SequencesSql,
+            TriggersSql);
+
+        await using (NpgsqlCommand cmd = new(batchSql, conn))
         await using (NpgsqlDataReader reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -217,6 +303,56 @@ public sealed class PostgresSchemaIntrospector
                         IsPrimary: reader.GetBoolean(4)));
                 }
             }
+
+            if (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    functions.Add(new FunctionInfo(
+                        Schema: reader.GetString(0),
+                        Name: reader.GetString(1),
+                        Arguments: reader.GetString(2),
+                        ReturnType: reader.IsDBNull(3) ? "void" : reader.GetString(3),
+                        Language: reader.GetString(4),
+                        IsProcedure: reader.GetBoolean(5)));
+                }
+            }
+
+            if (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    enums.Add(new EnumTypeInfo(
+                        Schema: reader.GetString(0),
+                        Name: reader.GetString(1),
+                        Labels: reader.GetFieldValue<string[]>(2)));
+                }
+            }
+
+            if (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    sequences.Add(new SequenceInfo(
+                        Schema: reader.GetString(0),
+                        Name: reader.GetString(1),
+                        DataType: reader.GetString(2)));
+                }
+            }
+
+            if (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false))
+            {
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    triggers.Add(new TriggerInfo(
+                        Schema: reader.GetString(0),
+                        TableName: reader.GetString(1),
+                        Name: reader.GetString(2),
+                        Timing: reader.GetString(3),
+                        Events: reader.GetString(4),
+                        FunctionName: reader.GetString(5)));
+                }
+            }
         }
 
         List<TableInfo> tables = new(relations.Count);
@@ -236,6 +372,15 @@ public sealed class PostgresSchemaIntrospector
         List<string> orderedSchemas = [.. schemas];
         orderedSchemas.Sort(StringComparer.OrdinalIgnoreCase);
 
-        return new SchemaSnapshot(profile.Database, DateTimeOffset.UtcNow, orderedSchemas, tables, foreignKeys);
+        return new SchemaSnapshot(
+            profile.Database,
+            DateTimeOffset.UtcNow,
+            orderedSchemas,
+            tables,
+            foreignKeys,
+            functions,
+            enums,
+            sequences,
+            triggers);
     }
 }

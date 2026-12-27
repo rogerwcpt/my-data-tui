@@ -39,4 +39,7 @@ public static class ConfigPaths
 
     public static string GetWorkspacePath(string? configDirectory = null)
         => Path.Combine(configDirectory ?? GetConfigDirectory(), "workspace.json");
+
+    public static string GetQueriesDirectory(string? configDirectory = null)
+        => Path.Combine(configDirectory ?? GetConfigDirectory(), "queries");
 }

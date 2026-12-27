@@ -126,6 +126,9 @@ cat report.sql | mydb-cli query -p local --format csv --out report.csv
 # Write protection (fails with exit code 3 on readOnly profiles or without --allow-write)
 mydb-cli query -p local "UPDATE users SET active = false WHERE id = 42" --allow-write
 
+# Inspect PostgreSQL query execution plan (estimated or ANALYZE + BUFFERS)
+mydb-cli explain -p local "SELECT * FROM users u JOIN orders o ON o.user_id = u.id" --analyze
+
 # Inspect PostgreSQL schema metadata
 mydb-cli schema -p local --format table
 mydb-cli schema -p local --table public.orders --format json
@@ -145,12 +148,16 @@ mydb-cli history --profile local --search orders --limit 20
 |---|---|
 | `Ctrl+Enter` / `F9` | Run selected SQL or statement at caret |
 | `Ctrl+K` | Cancel currently running query (server-side cancel) |
+| `Ctrl+N` | Fetch next page of rows (lazy streaming pagination beyond cap) |
+| `F11` / `Alt+E` | Query Plan Visualizer: `EXPLAIN` (estimated) / `EXPLAIN (ANALYZE, BUFFERS)` |
+| `Alt+C` / `Alt+R` | Quick `COMMIT` / `ROLLBACK` when active tab is in a transaction (`[IN TX]` / `[TX ABORTED]`) |
 | `Ctrl+Space` | Trigger FK-aware autocomplete popup (`Tab`/`Enter` accept, `Esc` dismiss) |
 | `Ctrl+T` / `Ctrl+W` | New query tab / Close active tab |
+| `Ctrl+S` / `Ctrl+L` | Save active query to `~/.config/mydb/queries/*.sql` / Open saved query browser |
 | `Ctrl+F` | Find & Replace in active editor |
 | `Ctrl+O` | Open active SQL buffer in `$VISUAL` / `$EDITOR` |
 | `F2` / `F3` / `F4` | Focus Schema Explorer / SQL Editor / Results Grid |
-| `/` (in Schema Tree) | Live-filter schemas, tables, views, and columns (`Esc` clears) |
+| `/` (in Schema Tree) | Live-filter schemas, tables, views, columns, functions, enums, sequences, triggers (`Esc` clears) |
 | `F10` | Schema quick actions: Generate `SELECT`, Inspect `CREATE TABLE` DDL summary, Copy qualified name |
 | `F5` | Refresh schema explorer in background |
 | `Ctrl+B` | Toggle Schema Explorer sidebar |

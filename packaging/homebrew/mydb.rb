@@ -3,7 +3,7 @@
 class Mydb < Formula
   desc "Fast PostgreSQL TUI and headless CLI with FK-aware JOIN autocompletion"
   homepage "https://github.com/rogerwcpt/my-data-tui"
-  version "0.1.1"
+  version "0.2.0"
   license "MIT"
 
   on_macos do

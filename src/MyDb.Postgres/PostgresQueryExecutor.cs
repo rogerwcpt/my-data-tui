@@ -36,6 +36,33 @@ public sealed class PostgresQueryExecutor : IQueryExecutor, IAsyncDisposable
         return await ExecuteOnConnectionAsync(conn, sql, options, enforceReadOnly, cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<MyDb.Core.Explain.ExplainPlanResult> ExplainAsync(
+        ConnectionProfile profile,
+        string sql,
+        bool analyze = false,
+        int commandTimeoutSeconds = 30,
+        string? passwordOverride = null,
+        CancellationToken cancellationToken = default)
+    {
+        string explainSql = BuildExplainSql(sql, analyze);
+        QueryResult result = await ExecuteAsync(
+            profile,
+            explainSql,
+            new QueryExecutionOptions(MaxRows: 10, CommandTimeoutSeconds: commandTimeoutSeconds, ReadOnly: profile.ReadOnly || !analyze),
+            passwordOverride,
+            cancellationToken).ConfigureAwait(false);
+
+        string json = string.Join("\n", result.Rows.Select(static r => r.Length > 0 ? r[0] : null).Where(static s => !string.IsNullOrWhiteSpace(s)));
+        return MyDb.Core.Explain.ExplainPlanParser.Parse(json);
+    }
+
+    public static string BuildExplainSql(string sql, bool analyze)
+    {
+        string trimmed = sql.Trim().TrimEnd(';');
+        string opts = analyze ? "ANALYZE, BUFFERS, FORMAT JSON" : "FORMAT JSON";
+        return $"EXPLAIN ({opts}) {trimmed}";
+    }
+
     internal static async Task<QueryResult> ExecuteOnConnectionAsync(
         NpgsqlConnection connection,
         string sql,

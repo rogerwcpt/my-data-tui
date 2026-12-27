@@ -145,24 +145,15 @@ Enforcement:
 | **M3** | TUI Shell, Editor & Results Grid | **Done** | `MyDb.Tui` (`mydb`) on `Terminal.Gui` v2.6 + `Terminal.Gui.Editor` 2.5.7, embedded `PostgreSql.xshd`, FK completion popover (`Ctrl+Space`), virtualized sortable grid (`F6`), vertical JSONB Cell Inspector (`F7`), destructive modal, 7 headless unit tests. |
 | **M4** | Polish, Guardrails, Docs & Release CI | **Done** | `Ctrl+R` history search, `Ctrl+E` export dialog, `Ctrl+O` `$EDITOR` handoff, read-only/prod badges, `F8` dark/light toggle, `README.md` with live screenshots, tag-triggered `.github/workflows/release.yml`. |
 | **M5** | Dogfooding Polish & Release Distribution | **Done** | `WorkspaceStore` (`workspace.json` tab/caret/pane/profile restore), Schema Explorer `/` live filter + `F10` quick actions & `CREATE TABLE` DDL summary (`DdlSummaryFormatter`), `Ctrl+Y`/`Ctrl+C` clipboard & Copy-as-`INSERT` (`ResultClipboardFormatter`), in-app Profile Manager + live `Test Connection`, verified 13 MB Native AOT `mydb-cli`, `dotnet tool` pack, and Homebrew formula template (`packaging/homebrew/mydb.rb`). |
+| **M6** | Power Querying & Deep PostgreSQL | **Done** | Per-tab transaction state badge (`IDLE` / `IN TX` / `TX ABORTED`) with `Alt+C` Commit / `Alt+R` Rollback, collapsible `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` visualizer (`F11` / `Alt+E` + `mydb-cli explain`), lazy streaming pagination (`Ctrl+N` Fetch Next Page preserving sort), folder-backed Saved Queries (`~/.config/mydb/queries/*.sql`, `Ctrl+L`/`Ctrl+S`), and expanded `pg_catalog` introspection (functions/procedures, enums, sequences, triggers, partitioned tables). |
 
-> **Total verified**: 126/126 headless unit tests + 5/5 live PostgreSQL 17 integration tests passing with 0 warnings; `mydb-cli` Native AOT publish verified (`13 MB`).
+> **Total verified**: 132/132 headless unit tests + 9/9 live PostgreSQL 17 integration tests (141 total) passing with 0 warnings; `mydb-cli` Native AOT publish verified.
 
 ---
 
-## 5. What's Next — Post-v0.1.1 Roadmap (M6–M8)
+## 5. What's Next — Post-v0.2.0 Roadmap (M7–M8)
 
-### Phase 5.1 (Release Tagging)
-- [ ] Push a git tag (`git tag v0.1.1 && git push origin v0.1.1`) to publish GitHub Release binaries + `SHA256SUMS.txt` and populate checksums in `packaging/homebrew/mydb.rb`.
-
-### Phase 6 (M6 — v0.2.0): Power Querying & Deep PostgreSQL *(Recommended Next)*
-- [ ] **Transaction state indicator**: Show per-tab transaction state (`IDLE` / `IN TX` / `TX ABORTED`) in the header bar with quick `COMMIT` / `ROLLBACK` shortcuts.
-- [ ] **Query Plan Visualizer (`EXPLAIN`)**: Run `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` via shortcut and render a collapsible cost/node tree in the bottom pane.
-- [ ] **Server-side pagination ("Fetch Next Page")**: Stream beyond the initial 1,000-row cap on demand without re-running the query.
-- [ ] **Saved queries & snippets**: Folder-backed `~/.config/mydb/queries/*.sql` browser and quick-open palette.
-- [ ] **Expanded `pg_catalog` tree**: Functions, stored procedures, enums, sequences, triggers, and partitioned tables.
-
-### Phase 7 (M7 — v0.3.0): Completion v2 & Multi-Dialect Foundations
+### Phase 7 (M7 — v0.3.0): Completion v2 & Multi-Dialect Foundations *(Recommended Next)*
 - [ ] **Provider abstraction**: Extract `IDatabaseProvider` and `ISchemaIntrospector` interfaces into `MyDb.Core` so `MyDb.Postgres` becomes one pluggable provider.
 - [ ] **Second & third dialects**: Add `MyDb.Sqlite` (`Microsoft.Data.Sqlite`) and/or `MyDb.SqlServer` (`Microsoft.Data.SqlClient`), reusing the entire schema graph, completion engine, TUI, and CLI.
 - [ ] **Completion Engine v2**:

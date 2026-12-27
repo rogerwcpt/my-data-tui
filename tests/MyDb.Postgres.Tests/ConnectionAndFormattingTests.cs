@@ -49,4 +49,24 @@ public sealed class ConnectionAndFormattingTests
         Assert.Equal("{\"a,b\",NULL,c}", PostgresValueFormatter.FormatValue(new string?[] { "a,b", null, "c" }));
         Assert.Equal("2026-12-26", PostgresValueFormatter.FormatValue(new DateOnly(2026, 12, 26)));
     }
+
+    [Fact]
+    public void PostgresTabSession_TracksManualTransactionTransitions()
+    {
+        SessionTransactionState s = SessionTransactionState.Idle;
+        s = PostgresTabSession.ComputeNextTransactionState(s, "-- open tx\nBEGIN;");
+        Assert.Equal(SessionTransactionState.InTransaction, s);
+
+        s = PostgresTabSession.ComputeNextTransactionState(s, "ROLLBACK TO SAVEPOINT sp1;");
+        Assert.Equal(SessionTransactionState.InTransaction, s);
+
+        s = PostgresTabSession.ComputeNextTransactionState(s, "COMMIT;");
+        Assert.Equal(SessionTransactionState.Idle, s);
+
+        s = PostgresTabSession.ComputeNextTransactionState(s, "START TRANSACTION");
+        Assert.Equal(SessionTransactionState.InTransaction, s);
+
+        s = PostgresTabSession.ComputeNextTransactionState(s, "ROLLBACK;");
+        Assert.Equal(SessionTransactionState.Idle, s);
+    }
 }

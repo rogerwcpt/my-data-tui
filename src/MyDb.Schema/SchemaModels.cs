@@ -6,6 +6,7 @@ namespace MyDb.Schema;
 public enum RelationKind
 {
     Table,
+    PartitionedTable,
     View,
     MaterializedView,
     ForeignTable,
@@ -39,6 +40,48 @@ public sealed record ForeignKeyInfo(
 
     [JsonIgnore]
     public string ToFullName => $"{ToSchema}.{ToTable}";
+}
+
+public sealed record FunctionInfo(
+    string Schema,
+    string Name,
+    string Arguments,
+    string ReturnType,
+    string Language,
+    bool IsProcedure = false)
+{
+    [JsonIgnore]
+    public string FullName => $"{Schema}.{Name}";
+}
+
+public sealed record EnumTypeInfo(
+    string Schema,
+    string Name,
+    IReadOnlyList<string> Labels)
+{
+    [JsonIgnore]
+    public string FullName => $"{Schema}.{Name}";
+}
+
+public sealed record SequenceInfo(
+    string Schema,
+    string Name,
+    string DataType)
+{
+    [JsonIgnore]
+    public string FullName => $"{Schema}.{Name}";
+}
+
+public sealed record TriggerInfo(
+    string Schema,
+    string TableName,
+    string Name,
+    string Timing,
+    string Events,
+    string FunctionName)
+{
+    [JsonIgnore]
+    public string TableFullName => $"{Schema}.{TableName}";
 }
 
 public sealed record TableInfo(

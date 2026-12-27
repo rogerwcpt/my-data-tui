@@ -35,6 +35,7 @@ public sealed class MainWindow : Window
     private readonly SettingsStore _settingsStore;
     private readonly HistoryStore _historyStore;
     private readonly WorkspaceStore _workspaceStore;
+    private readonly SavedQueryStore _savedQueryStore;
     private readonly PostgresQueryExecutor _pooledExecutor;
     private readonly PostgresSchemaIntrospector _introspector;
     private readonly SchemaCache _schemaCache = new();
@@ -49,6 +50,7 @@ public sealed class MainWindow : Window
 
     private readonly View _headerBar;
     private readonly Label _profileBadgeLabel;
+    private readonly Label _txBadgeLabel;
     private readonly Label _statusInfoLabel;
 
     private readonly FrameView _schemaPane;
@@ -81,6 +83,7 @@ public sealed class MainWindow : Window
         _settingsStore = new SettingsStore(configDirectory);
         _historyStore = new HistoryStore(configDirectory);
         _workspaceStore = new WorkspaceStore(configDirectory);
+        _savedQueryStore = new SavedQueryStore(configDirectory);
         _pooledExecutor = new PostgresQueryExecutor();
         _introspector = new PostgresSchemaIntrospector(_pooledExecutor);
 
@@ -108,7 +111,7 @@ public sealed class MainWindow : Window
 
         ApplyTheme(_settings.Theme);
 
-        // Top persistent header / connection badge bar
+        // Top persistent header / connection & transaction badge bar
         _headerBar = new View
         {
             X = 0,
@@ -126,16 +129,26 @@ public sealed class MainWindow : Window
             Text = " [DISCONNECTED] ",
         };
 
+        _txBadgeLabel = new Label
+        {
+            X = Pos.Right(_profileBadgeLabel),
+            Y = 0,
+            Width = Dim.Auto(),
+            Height = 1,
+            Text = string.Empty,
+            Visible = false,
+        };
+
         _statusInfoLabel = new Label
         {
-            X = Pos.Right(_profileBadgeLabel) + 1,
+            X = Pos.Right(_txBadgeLabel) + 1,
             Y = 0,
             Width = Dim.Fill(),
             Height = 1,
             Text = "Press Ctrl+P to connect to a PostgreSQL profile",
         };
 
-        _headerBar.Add(_profileBadgeLabel, _statusInfoLabel);
+        _headerBar.Add(_profileBadgeLabel, _txBadgeLabel, _statusInfoLabel);
 
         // Left pane: Collapsible Schema Explorer with '/' incremental filter bar
         _schemaPane = new FrameView
@@ -481,6 +494,55 @@ public sealed class MainWindow : Window
         {
             key.Handled = true;
             OpenSchemaActionsModal();
+            return;
+        }
+
+        if (key == Key.F11)
+        {
+            key.Handled = true;
+            _ = ExplainActiveTabAsync(analyze: false);
+            return;
+        }
+
+        if (key == Key.E.WithAlt)
+        {
+            key.Handled = true;
+            _ = ExplainActiveTabAsync(analyze: true);
+            return;
+        }
+
+        if (key == Key.N.WithCtrl)
+        {
+            key.Handled = true;
+            _ = FetchNextPageAsync();
+            return;
+        }
+
+        if (key == Key.C.WithAlt)
+        {
+            key.Handled = true;
+            _ = RunTransactionActionAsync(commit: true);
+            return;
+        }
+
+        if (key == Key.R.WithAlt)
+        {
+            key.Handled = true;
+            _ = RunTransactionActionAsync(commit: false);
+            return;
+        }
+
+        if (key == Key.L.WithCtrl)
+        {
+            key.Handled = true;
+            OpenSavedQueriesModal();
+            return;
+        }
+
+        if (key == Key.S.WithCtrl)
+        {
+            key.Handled = true;
+            SaveActiveQueryModal();
         }
     }
 
@@ -752,9 +814,9 @@ public sealed class MainWindow : Window
             {
                 tab.IsRunning = false;
                 tab.TableSource = new ResultTableSource(result);
-                string trunc = result.WasTruncated ? $" (capped at {_settings.DefaultMaxRows})" : string.Empty;
+                string more = result.WasTruncated ? " (+more: Ctrl+N)" : string.Empty;
                 tab.StatusSummary = result.Columns.Count > 0
-                    ? $"{result.Rows.Count} row(s) in {result.ElapsedMs} ms{trunc}"
+                    ? $"{result.Rows.Count} row(s) in {result.ElapsedMs} ms{more}"
                     : $"OK ({result.RecordsAffected ?? 0} affected) in {result.ElapsedMs} ms";
 
                 if (ReferenceEquals(ActiveTab, tab))
@@ -771,6 +833,7 @@ public sealed class MainWindow : Window
             {
                 tab.IsRunning = false;
                 tab.StatusSummary = "Query canceled";
+                UpdateTransactionBadge();
                 SetStatus("Query canceled.");
             });
         }
@@ -792,10 +855,259 @@ public sealed class MainWindow : Window
             {
                 tab.IsRunning = false;
                 tab.StatusSummary = $"Error: {ex.Message}";
+                UpdateTransactionBadge();
                 SetStatus($"SQL error: {ex.Message}");
                 _inspectorText.Text = $"SQL Execution Error\n────────────────────\n{ex.Message}";
             });
         }
+    }
+
+    private async Task FetchNextPageAsync()
+    {
+        QueryTabView? tab = ActiveTab;
+        if (tab?.Session is null || tab.IsRunning)
+        {
+            return;
+        }
+
+        if (!tab.Session.HasMoreRows)
+        {
+            SetStatus("No additional pages available for the active result set.");
+            return;
+        }
+
+        tab.IsRunning = true;
+        int pageSize = _settings.DefaultMaxRows;
+        SetStatus($"Fetching next {pageSize} row(s)...");
+
+        try
+        {
+            QueryResult page = await tab.Session.FetchNextPageAsync(pageSize).ConfigureAwait(false);
+            _app.Invoke(() =>
+            {
+                tab.IsRunning = false;
+                tab.TableSource.AppendPage(page);
+                string more = page.WasTruncated ? " (+more: Ctrl+N)" : " (all rows loaded)";
+                tab.StatusSummary = $"{tab.TableSource.Rows} row(s) loaded (+{page.Rows.Count} in {page.ElapsedMs} ms){more}";
+                if (ReferenceEquals(ActiveTab, tab))
+                {
+                    SyncActiveTabToResults();
+                    _resultsTable.SetNeedsDraw();
+                }
+
+                SetStatus(tab.StatusSummary);
+            });
+        }
+        catch (Exception ex)
+        {
+            _app.Invoke(() =>
+            {
+                tab.IsRunning = false;
+                UpdateTransactionBadge();
+                SetStatus($"Fetch next page failed: {ex.Message}");
+            });
+        }
+    }
+
+    private async Task ExplainActiveTabAsync(bool analyze)
+    {
+        QueryTabView? tab = ActiveTab;
+        if (tab is null || tab.IsRunning)
+        {
+            return;
+        }
+
+        if (_activeProfile is null || tab.Session is null)
+        {
+            OpenProfilePicker();
+            if (_activeProfile is null || tab.Session is null)
+            {
+                return;
+            }
+        }
+
+        string? sql = tab.GetExecutableSql();
+        if (string.IsNullOrWhiteSpace(sql))
+        {
+            SetStatus("No SQL statement at caret to explain.");
+            return;
+        }
+
+        if (analyze)
+        {
+            SqlSafetyAssessment safety = SqlSafetyClassifier.Classify(sql);
+            if (safety.IsWrite && _activeProfile.ReadOnly)
+            {
+                MessageBox.ErrorQuery(_app, "Read-Only Profile", "EXPLAIN ANALYZE on a write statement is blocked on read-only profiles.", "OK");
+                return;
+            }
+
+            if (safety.IsDestructive)
+            {
+                int? choice = MessageBox.Query(
+                    _app,
+                    "Confirm EXPLAIN ANALYZE",
+                    $"EXPLAIN ANALYZE will actually execute this destructive statement:\n{safety.Reason}\n\nProceed?",
+                    "Run Anyway",
+                    "Cancel");
+
+                if (choice != 0)
+                {
+                    return;
+                }
+            }
+        }
+
+        tab.IsRunning = true;
+        SetStatus(analyze ? "Running EXPLAIN (ANALYZE, BUFFERS)..." : "Running EXPLAIN...");
+
+        try
+        {
+            MyDb.Core.Explain.ExplainPlanResult plan = await tab.Session
+                .ExplainAsync(sql, analyze: analyze, commandTimeoutSeconds: _settings.CommandTimeoutSeconds)
+                .ConfigureAwait(false);
+
+            _app.Invoke(() =>
+            {
+                tab.IsRunning = false;
+                UpdateTransactionBadge();
+                string? msg = ExplainPlanDialog.Show(_app, plan, analyzed: analyze);
+                SetStatus(msg ?? "EXPLAIN plan closed.");
+            });
+        }
+        catch (Exception ex)
+        {
+            _app.Invoke(() =>
+            {
+                tab.IsRunning = false;
+                UpdateTransactionBadge();
+                SetStatus($"EXPLAIN failed: {ex.Message}");
+            });
+        }
+    }
+
+    private async Task RunTransactionActionAsync(bool commit)
+    {
+        QueryTabView? tab = ActiveTab;
+        if (tab?.Session is null || tab.IsRunning)
+        {
+            return;
+        }
+
+        SessionTransactionState txState = tab.Session.TransactionState;
+        if (txState is SessionTransactionState.Idle or SessionTransactionState.Disconnected)
+        {
+            SetStatus("Active tab is not currently in an open transaction.");
+            return;
+        }
+
+        tab.IsRunning = true;
+        SetStatus(commit ? "Committing transaction..." : "Rolling back transaction...");
+
+        try
+        {
+            if (commit)
+            {
+                await tab.Session.CommitAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                await tab.Session.RollbackAsync().ConfigureAwait(false);
+            }
+
+            _app.Invoke(() =>
+            {
+                tab.IsRunning = false;
+                UpdateTransactionBadge();
+                SetStatus(commit ? "Transaction committed." : "Transaction rolled back.");
+            });
+        }
+        catch (Exception ex)
+        {
+            _app.Invoke(() =>
+            {
+                tab.IsRunning = false;
+                UpdateTransactionBadge();
+                SetStatus($"Transaction error: {ex.Message}");
+            });
+        }
+    }
+
+    private void OpenSavedQueriesModal()
+    {
+        SavedQueryOpenOutcome? opened = SavedQueriesDialog.ShowOpenDialog(_app, _savedQueryStore);
+        if (opened is null)
+        {
+            return;
+        }
+
+        if (opened.OpenInNewTab || ActiveTab is null)
+        {
+            AddNewTab(opened.Sql, customTitle: opened.File.Name);
+        }
+        else
+        {
+            ActiveTab.Editor.Text = opened.Sql;
+            ActiveTab.Title = opened.File.Name;
+            ActiveTab.Editor.CaretOffset = 0;
+            ActiveTab.Editor.SetFocus();
+            SaveWorkspaceState();
+        }
+
+        SetStatus($"Loaded saved query '{opened.File.RelativePath}'.");
+    }
+
+    private void SaveActiveQueryModal()
+    {
+        QueryTabView? tab = ActiveTab;
+        if (tab is null)
+        {
+            return;
+        }
+
+        string sql = tab.Editor.Text ?? string.Empty;
+        string suggested = string.IsNullOrWhiteSpace(tab.Title) || tab.Title.StartsWith("Query ", StringComparison.OrdinalIgnoreCase)
+            ? "query"
+            : tab.Title;
+
+        (SavedQueryFile? saved, string? error) = SavedQueriesDialog.ShowSaveDialog(_app, _savedQueryStore, sql, suggested);
+        if (saved is not null)
+        {
+            tab.Title = saved.Name;
+            SaveWorkspaceState();
+            SetStatus($"Saved query to {saved.RelativePath}.");
+        }
+        else if (!string.IsNullOrEmpty(error))
+        {
+            SetStatus($"Save failed: {error}");
+        }
+    }
+
+    private void UpdateTransactionBadge()
+    {
+        SessionTransactionState state = ActiveTab?.Session?.TransactionState ?? SessionTransactionState.Disconnected;
+        switch (state)
+        {
+            case SessionTransactionState.InTransaction:
+                _txBadgeLabel.Text = " [IN TX • Alt+C/Alt+R] ";
+                _txBadgeLabel.SetScheme(new Scheme(new Terminal.Gui.Drawing.Attribute(Color.Black, Color.BrightYellow)));
+                _txBadgeLabel.Visible = true;
+                break;
+
+            case SessionTransactionState.Aborted:
+                _txBadgeLabel.Text = " [TX ABORTED • Alt+R] ";
+                _txBadgeLabel.SetScheme(new Scheme(new Terminal.Gui.Drawing.Attribute(Color.White, Color.BrightRed)));
+                _txBadgeLabel.Visible = true;
+                break;
+
+            default:
+                _txBadgeLabel.Text = string.Empty;
+                _txBadgeLabel.Visible = false;
+                break;
+        }
+
+        _headerBar.SetNeedsLayout();
+        _headerBar.SetNeedsDraw();
     }
 
     private void CancelActiveQuery()
@@ -813,7 +1125,9 @@ public sealed class MainWindow : Window
         QueryTabView? tab = ActiveTab;
         ResultTableSource source = tab?.TableSource ?? ResultTableSource.Empty;
         _resultsTable.Table = source;
-        _resultsFrame.Title = $"Results — {tab?.StatusSummary ?? "Ready"} (F6: Sort | F7: Inspector | Ctrl+Y: Copy)";
+        string moreHint = tab?.Session?.HasMoreRows == true ? " | Ctrl+N: Next Page" : string.Empty;
+        _resultsFrame.Title = $"Results — {tab?.StatusSummary ?? "Ready"} (F6: Sort | F7: Inspector | Ctrl+Y: Copy{moreHint})";
+        UpdateTransactionBadge();
         UpdateInspectorForSelection();
     }
 

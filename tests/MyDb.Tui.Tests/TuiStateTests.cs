@@ -261,4 +261,67 @@ public sealed class TuiStateTests
         Assert.Contains("FROM users", selectSql, StringComparison.Ordinal);
         Assert.Contains("LIMIT 50;", selectSql, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ResultTableSource_AppendPage_MaintainsActiveSort()
+    {
+        ColumnMetadata[] cols = [new("n", "int4", IsNumeric: true)];
+        ResultTableSource source = new(new QueryResult
+        {
+            Columns = cols,
+            Rows = [["30"], ["10"]],
+            WasTruncated = true,
+            ElapsedMs = 5,
+        });
+
+        source.ToggleSort(0); // Asc: 10, 30
+        Assert.Equal("10", source[0, 0]);
+        Assert.Equal("30", source[1, 0]);
+
+        source.AppendPage(new QueryResult
+        {
+            Columns = cols,
+            Rows = [["20"], ["5"]],
+            WasTruncated = false,
+            ElapsedMs = 3,
+        });
+
+        Assert.Equal(4, source.Rows);
+        Assert.False(source.Result.WasTruncated);
+        Assert.Equal("5", source[0, 0]);
+        Assert.Equal("10", source[1, 0]);
+        Assert.Equal("20", source[2, 0]);
+        Assert.Equal("30", source[3, 0]);
+    }
+
+    [Fact]
+    public void SchemaTreeBuilder_RendersExpandedFunctionsEnumsSequencesTriggersAndPartitions()
+    {
+        TableInfo events = new("public", "audit_events", RelationKind.PartitionedTable,
+            [new ColumnInfo("id", "bigint", false, true, null, 1)], []);
+        FunctionInfo fn = new("public", "calc_tax", "amount numeric", "numeric", "plpgsql");
+        EnumTypeInfo en = new("public", "order_status", ["pending", "paid", "refunded"]);
+        SequenceInfo seq = new("public", "invoice_seq", "bigint");
+        TriggerInfo trig = new("public", "audit_events", "trg_audit_ts", "BEFORE", "INSERT OR UPDATE", "set_updated_at");
+
+        SchemaSnapshot snap = new("app", DateTimeOffset.UtcNow, ["public"], [events], [], [fn], [en], [seq], [trig]);
+        SchemaTreeBuilder builder = new(snap);
+
+        SchemaTreeNode root = builder.GetRootNodes().Single();
+        List<SchemaTreeNode> schemaChildren = builder.GetChildren(root).ToList();
+
+        Assert.Contains(schemaChildren, c => c.Kind == SchemaNodeKind.Table && c.DisplayText.Contains('⊞', StringComparison.Ordinal));
+        Assert.Contains(schemaChildren, c => c.Kind == SchemaNodeKind.FunctionsFolder);
+        Assert.Contains(schemaChildren, c => c.Kind == SchemaNodeKind.EnumsFolder);
+        Assert.Contains(schemaChildren, c => c.Kind == SchemaNodeKind.SequencesFolder);
+
+        SchemaTreeNode eventsNode = schemaChildren.Single(c => c.Kind == SchemaNodeKind.Table);
+        Assert.Contains(builder.GetChildren(eventsNode), c => c.Kind == SchemaNodeKind.TriggersFolder);
+
+        // Live filter finds enums by label too
+        SchemaTreeBuilder filtered = new(snap, "refunded");
+        SchemaTreeNode fRoot = filtered.GetRootNodes().Single();
+        SchemaTreeNode enumsFolder = filtered.GetChildren(fRoot).Single(c => c.Kind == SchemaNodeKind.EnumsFolder);
+        Assert.Single(filtered.GetChildren(enumsFolder));
+    }
 }

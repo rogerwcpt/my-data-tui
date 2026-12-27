@@ -39,6 +39,7 @@ public static class Program
 
         root.Subcommands.Add(BuildProfilesCommand(configDirOption));
         root.Subcommands.Add(BuildQueryCommand(configDirOption));
+        root.Subcommands.Add(BuildExplainCommand(configDirOption));
         root.Subcommands.Add(BuildSchemaCommand(configDirOption));
         root.Subcommands.Add(BuildCompleteCommand(configDirOption));
         root.Subcommands.Add(BuildHistoryCommand(configDirOption));
@@ -330,6 +331,131 @@ public static class Program
         });
 
         return queryCmd;
+    }
+
+    private static Command BuildExplainCommand(Option<string?> configDirOption)
+    {
+        Argument<string?> sqlArg = new("sql")
+        {
+            Description = "SQL statement to explain (reads from stdin if omitted).",
+            Arity = ArgumentArity.ZeroOrOne,
+        };
+
+        Option<string?> profileOpt = new("--profile", "-p") { Description = "Connection profile name." };
+        Option<bool> analyzeOpt = new("--analyze", "-a") { Description = "Run EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) to capture live timings." };
+        Option<bool> allowWriteOpt = new("--allow-write") { Description = "Allow EXPLAIN ANALYZE on write statements on non-read-only profiles." };
+        Option<string> formatOpt = new("--format", "-f")
+        {
+            Description = "Output format: tree or json.",
+            DefaultValueFactory = _ => "tree",
+        };
+        Option<int?> timeoutOpt = new("--timeout") { Description = "Command timeout in seconds." };
+
+        Command explainCmd = new("explain", "Run PostgreSQL EXPLAIN (FORMAT JSON) and render a cost/timing tree");
+        explainCmd.Arguments.Add(sqlArg);
+        explainCmd.Options.Add(profileOpt);
+        explainCmd.Options.Add(analyzeOpt);
+        explainCmd.Options.Add(allowWriteOpt);
+        explainCmd.Options.Add(formatOpt);
+        explainCmd.Options.Add(timeoutOpt);
+
+        explainCmd.SetAction(async (parseResult, ct) =>
+        {
+            string? configDir = parseResult.GetValue(configDirOption);
+            string? sql = parseResult.GetValue(sqlArg);
+            if (string.IsNullOrWhiteSpace(sql))
+            {
+                if (!Console.IsInputRedirected)
+                {
+                    Console.Error.WriteLine("Error: Provide SQL as an argument or pipe it via stdin.");
+                    return ExitUsage;
+                }
+
+                sql = await Console.In.ReadToEndAsync(ct).ConfigureAwait(false);
+            }
+
+            if (string.IsNullOrWhiteSpace(sql))
+            {
+                Console.Error.WriteLine("Error: Empty SQL input.");
+                return ExitUsage;
+            }
+
+            ProfileStore store = new(configDir);
+            ProfileLoadResult loaded = store.Load();
+            EmitWarnings(loaded.Warnings);
+            if (!loaded.IsValid)
+            {
+                foreach (string err in loaded.Errors)
+                {
+                    Console.Error.WriteLine($"Error: {err}");
+                }
+
+                return ExitUsage;
+            }
+
+            string? requestedProfile = parseResult.GetValue(profileOpt);
+            ConnectionProfile? profile = ProfileStore.ResolveProfile(loaded.Config, requestedProfile);
+            if (profile is null)
+            {
+                Console.Error.WriteLine($"Error: Profile '{requestedProfile ?? "(default)"}' not found.");
+                return ExitUsage;
+            }
+
+            bool analyze = parseResult.GetValue(analyzeOpt);
+            bool allowWrite = parseResult.GetValue(allowWriteOpt);
+            if (analyze)
+            {
+                SqlSafetyAssessment safety = SqlSafetyClassifier.Classify(sql);
+                if (safety.IsWrite)
+                {
+                    if (profile.ReadOnly)
+                    {
+                        Console.Error.WriteLine($"Blocked (exit 3): EXPLAIN ANALYZE on a write statement is not allowed on read-only profile '{profile.Name}'.");
+                        return ExitWriteBlocked;
+                    }
+
+                    if (!allowWrite)
+                    {
+                        Console.Error.WriteLine("Blocked (exit 3): EXPLAIN ANALYZE on a write statement requires --allow-write.");
+                        return ExitWriteBlocked;
+                    }
+                }
+            }
+
+            SettingsStore settingsStore = new(configDir);
+            AppSettings settings = settingsStore.Load();
+            int timeout = parseResult.GetValue(timeoutOpt) ?? settings.CommandTimeoutSeconds;
+            string format = parseResult.GetValue(formatOpt) ?? "tree";
+
+            await using PostgresQueryExecutor executor = new();
+            try
+            {
+                MyDb.Core.Explain.ExplainPlanResult plan = await executor.ExplainAsync(
+                    profile,
+                    sql,
+                    analyze: analyze,
+                    commandTimeoutSeconds: timeout,
+                    cancellationToken: ct).ConfigureAwait(false);
+
+                if (format.Equals("json", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.Out.WriteLine(plan.RawJson);
+                }
+                else
+                {
+                    Console.Out.Write(MyDb.Core.Explain.ExplainPlanParser.FormatAsTextTree(plan));
+                }
+
+                return ExitOk;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"Error: {ex.Message}");
+                return ExitError;
+            }
+        });
+
+        return explainCmd;
     }
 
     private static Command BuildSchemaCommand(Option<string?> configDirOption)

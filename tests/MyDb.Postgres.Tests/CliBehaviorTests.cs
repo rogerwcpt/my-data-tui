@@ -121,4 +121,41 @@ public sealed class CliBehaviorTests
             }
         }
     }
+
+    [Fact]
+    public async Task ExplainAnalyze_WriteWithoutAllowWrite_ExitsWithCode3()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"mydb-cli-exp-{Guid.NewGuid():N}");
+        try
+        {
+            ProfileStore store = new(tempDir);
+            store.Save(new ProfilesConfig
+            {
+                DefaultProfile = "local",
+                Profiles =
+                [
+                    new ConnectionProfile
+                    {
+                        Name = "local",
+                        Host = "127.0.0.1",
+                        Database = "dev",
+                        Username = "postgres",
+                    },
+                ],
+            });
+
+            int exitCode = await Program.BuildRootCommand()
+                .Parse(["--config-dir", tempDir, "explain", "-p", "local", "--analyze", "DELETE FROM users WHERE id = 1"])
+                .InvokeAsync();
+
+            Assert.Equal(Program.ExitWriteBlocked, exitCode);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
 }

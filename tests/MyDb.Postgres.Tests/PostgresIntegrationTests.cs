@@ -153,4 +153,104 @@ public sealed class PostgresIntegrationTests : IAsyncLifetime
         Assert.Contains(snapshot.GetInboundForeignKeys(users), fk => fk.FromTable == "orders");
         Assert.Contains(orders.Indexes, idx => idx.Name == "idx_orders_user_id");
     }
+
+    [Fact]
+    public async Task TabSession_StreamsMultiplePagesViaFetchNextPage()
+    {
+        await using PostgresTabSession session = new(_profile!, _password);
+
+        QueryResult page1 = await session.ExecuteAsync(
+            "SELECT g AS n FROM generate_series(1, 25) AS g",
+            new QueryExecutionOptions(MaxRows: 10));
+
+        Assert.Equal(10, page1.Rows.Count);
+        Assert.True(page1.WasTruncated);
+        Assert.True(session.HasMoreRows);
+        Assert.Equal("1", page1.Rows[0][0]);
+        Assert.Equal("10", page1.Rows[9][0]);
+
+        QueryResult page2 = await session.FetchNextPageAsync(10);
+        Assert.Equal(10, page2.Rows.Count);
+        Assert.True(page2.WasTruncated);
+        Assert.True(session.HasMoreRows);
+        Assert.Equal("11", page2.Rows[0][0]);
+        Assert.Equal("20", page2.Rows[9][0]);
+
+        QueryResult page3 = await session.FetchNextPageAsync(10);
+        Assert.Equal(5, page3.Rows.Count);
+        Assert.False(page3.WasTruncated);
+        Assert.False(session.HasMoreRows);
+        Assert.Equal("21", page3.Rows[0][0]);
+        Assert.Equal("25", page3.Rows[4][0]);
+
+        // Connection must remain clean for a subsequent query immediately after pagination finishes.
+        QueryResult followUp = await session.ExecuteAsync("SELECT 999", new QueryExecutionOptions());
+        Assert.Equal("999", followUp.Rows[0][0]);
+    }
+
+    [Fact]
+    public async Task TabSession_TracksTransactionBeginAbortAndRollback()
+    {
+        await using PostgresTabSession session = new(_profile!, _password);
+        await session.ExecuteAsync("BEGIN", new QueryExecutionOptions());
+        Assert.Equal(SessionTransactionState.InTransaction, session.TransactionState);
+
+        await Assert.ThrowsAsync<PostgresException>(async () =>
+            await session.ExecuteAsync("SELECT * FROM nonexistent_table_xyz", new QueryExecutionOptions()));
+        Assert.Equal(SessionTransactionState.Aborted, session.TransactionState);
+
+        await session.RollbackAsync();
+        Assert.Equal(SessionTransactionState.Idle, session.TransactionState);
+
+        QueryResult ok = await session.ExecuteAsync("SELECT 1", new QueryExecutionOptions());
+        Assert.Equal("1", ok.Rows[0][0]);
+    }
+
+    [Fact]
+    public async Task TabSession_ExplainAnalyzeReturnsParsedPlanTree()
+    {
+        await using PostgresTabSession session = new(_profile!, _password);
+        MyDb.Core.Explain.ExplainPlanResult plan = await session.ExplainAsync(
+            "SELECT id, email FROM users ORDER BY id",
+            analyze: true);
+
+        Assert.NotNull(plan.Root.NodeType);
+        Assert.NotNull(plan.PlanningTimeMs);
+        Assert.NotNull(plan.ExecutionTimeMs);
+        string text = MyDb.Core.Explain.ExplainPlanParser.FormatAsTextTree(plan);
+        Assert.Contains("Execution:", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SchemaIntrospector_DiscoversFunctionsEnumsSequencesTriggersAndPartitions()
+    {
+        await using PostgresQueryExecutor executor = new();
+        await executor.ExecuteAsync(
+            _profile!,
+            """
+            CREATE TYPE order_tier AS ENUM ('bronze', 'silver', 'gold');
+            CREATE SEQUENCE invoice_num_seq AS BIGINT START 1000;
+            CREATE FUNCTION double_val(x INT) RETURNS INT LANGUAGE sql AS $$ SELECT x * 2 $$;
+            CREATE FUNCTION noop_trigger_fn() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END; $$;
+            CREATE TRIGGER trg_users_noop BEFORE INSERT ON users FOR EACH ROW EXECUTE FUNCTION noop_trigger_fn();
+            CREATE TABLE metrics_part (
+                id INT NOT NULL,
+                day DATE NOT NULL
+            ) PARTITION BY RANGE (day);
+            """,
+            new QueryExecutionOptions(),
+            passwordOverride: _password);
+
+        PostgresSchemaIntrospector introspector = new(executor);
+        MyDb.Schema.SchemaSnapshot snapshot = await introspector.IntrospectAsync(_profile!, _password);
+
+        Assert.Contains(snapshot.GetEnumsInSchema("public"), e => e.Name == "order_tier" && e.Labels.Count == 3);
+        Assert.Contains(snapshot.GetSequencesInSchema("public"), s => s.Name == "invoice_num_seq");
+        Assert.Contains(snapshot.GetFunctionsInSchema("public"), f => f.Name == "double_val" && f.ReturnType == "integer");
+        MyDb.Schema.TableInfo users = snapshot.FindTable("public", "users")!;
+        Assert.Contains(snapshot.GetTriggersForTable(users), t => t.Name == "trg_users_noop" && t.Timing == "BEFORE");
+        MyDb.Schema.TableInfo? part = snapshot.FindTable("public", "metrics_part");
+        Assert.NotNull(part);
+        Assert.Equal(MyDb.Schema.RelationKind.PartitionedTable, part!.Kind);
+    }
 }

@@ -6,7 +6,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>mydb-cli</ToolCommandName>
     <PackageId>MyDb.Cli</PackageId>
-    <Version>0.1.1</Version>
+    <Version>0.2.0</Version>
     <Description>Headless PostgreSQL CLI with FK-aware JOIN completion sharing profiles with mydb TUI.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/rogerwcpt/my-data-tui</RepositoryUrl>

@@ -3,18 +3,27 @@ using System.Text.Json.Serialization;
 namespace MyDb.Schema;
 
 /// <summary>
-/// Immutable, lock-free snapshot of database metadata with O(1) table and FK adjacency lookups.
+/// Immutable, lock-free snapshot of database metadata with O(1) table, FK adjacency,
+/// function, enum, sequence, and trigger lookups.
 /// </summary>
 public sealed class SchemaSnapshot
 {
     private static readonly IReadOnlyList<TableInfo> EmptyTables = [];
     private static readonly IReadOnlyList<ForeignKeyInfo> EmptyForeignKeys = [];
+    private static readonly IReadOnlyList<FunctionInfo> EmptyFunctions = [];
+    private static readonly IReadOnlyList<EnumTypeInfo> EmptyEnums = [];
+    private static readonly IReadOnlyList<SequenceInfo> EmptySequences = [];
+    private static readonly IReadOnlyList<TriggerInfo> EmptyTriggers = [];
 
     private readonly Dictionary<string, TableInfo> _tablesByFullName;
     private readonly Dictionary<string, List<TableInfo>> _tablesByShortName;
     private readonly Dictionary<string, List<TableInfo>> _tablesBySchema;
     private readonly Dictionary<string, List<ForeignKeyInfo>> _outboundFks;
     private readonly Dictionary<string, List<ForeignKeyInfo>> _inboundFks;
+    private readonly Dictionary<string, List<FunctionInfo>> _functionsBySchema;
+    private readonly Dictionary<string, List<EnumTypeInfo>> _enumsBySchema;
+    private readonly Dictionary<string, List<SequenceInfo>> _sequencesBySchema;
+    private readonly Dictionary<string, List<TriggerInfo>> _triggersByTable;
     private readonly HashSet<string> _schemaSet;
 
     public SchemaSnapshot(
@@ -22,13 +31,21 @@ public sealed class SchemaSnapshot
         DateTimeOffset capturedAt,
         IReadOnlyList<string> schemas,
         IReadOnlyList<TableInfo> tables,
-        IReadOnlyList<ForeignKeyInfo> foreignKeys)
+        IReadOnlyList<ForeignKeyInfo> foreignKeys,
+        IReadOnlyList<FunctionInfo>? functions = null,
+        IReadOnlyList<EnumTypeInfo>? enums = null,
+        IReadOnlyList<SequenceInfo>? sequences = null,
+        IReadOnlyList<TriggerInfo>? triggers = null)
     {
         DatabaseName = databaseName;
         CapturedAt = capturedAt;
         Schemas = schemas;
         Tables = tables;
         ForeignKeys = foreignKeys;
+        Functions = functions ?? EmptyFunctions;
+        Enums = enums ?? EmptyEnums;
+        Sequences = sequences ?? EmptySequences;
+        Triggers = triggers ?? EmptyTriggers;
 
         _schemaSet = new HashSet<string>(schemas, StringComparer.OrdinalIgnoreCase);
         _tablesByFullName = new Dictionary<string, TableInfo>(tables.Count, StringComparer.OrdinalIgnoreCase);
@@ -36,6 +53,10 @@ public sealed class SchemaSnapshot
         _tablesBySchema = new Dictionary<string, List<TableInfo>>(schemas.Count, StringComparer.OrdinalIgnoreCase);
         _outboundFks = new Dictionary<string, List<ForeignKeyInfo>>(StringComparer.OrdinalIgnoreCase);
         _inboundFks = new Dictionary<string, List<ForeignKeyInfo>>(StringComparer.OrdinalIgnoreCase);
+        _functionsBySchema = new Dictionary<string, List<FunctionInfo>>(StringComparer.OrdinalIgnoreCase);
+        _enumsBySchema = new Dictionary<string, List<EnumTypeInfo>>(StringComparer.OrdinalIgnoreCase);
+        _sequencesBySchema = new Dictionary<string, List<SequenceInfo>>(StringComparer.OrdinalIgnoreCase);
+        _triggersByTable = new Dictionary<string, List<TriggerInfo>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (string schema in schemas)
         {
@@ -101,6 +122,50 @@ public sealed class SchemaSnapshot
 
             inList.Add(fk);
         }
+
+        foreach (FunctionInfo fn in Functions)
+        {
+            if (!_functionsBySchema.TryGetValue(fn.Schema, out List<FunctionInfo>? list))
+            {
+                list = [];
+                _functionsBySchema[fn.Schema] = list;
+            }
+
+            list.Add(fn);
+        }
+
+        foreach (EnumTypeInfo en in Enums)
+        {
+            if (!_enumsBySchema.TryGetValue(en.Schema, out List<EnumTypeInfo>? list))
+            {
+                list = [];
+                _enumsBySchema[en.Schema] = list;
+            }
+
+            list.Add(en);
+        }
+
+        foreach (SequenceInfo seq in Sequences)
+        {
+            if (!_sequencesBySchema.TryGetValue(seq.Schema, out List<SequenceInfo>? list))
+            {
+                list = [];
+                _sequencesBySchema[seq.Schema] = list;
+            }
+
+            list.Add(seq);
+        }
+
+        foreach (TriggerInfo trig in Triggers)
+        {
+            if (!_triggersByTable.TryGetValue(trig.TableFullName, out List<TriggerInfo>? list))
+            {
+                list = [];
+                _triggersByTable[trig.TableFullName] = list;
+            }
+
+            list.Add(trig);
+        }
     }
 
     public static SchemaSnapshot Empty { get; } = new("unknown", DateTimeOffset.MinValue, [], [], []);
@@ -110,6 +175,10 @@ public sealed class SchemaSnapshot
     public IReadOnlyList<string> Schemas { get; }
     public IReadOnlyList<TableInfo> Tables { get; }
     public IReadOnlyList<ForeignKeyInfo> ForeignKeys { get; }
+    public IReadOnlyList<FunctionInfo> Functions { get; }
+    public IReadOnlyList<EnumTypeInfo> Enums { get; }
+    public IReadOnlyList<SequenceInfo> Sequences { get; }
+    public IReadOnlyList<TriggerInfo> Triggers { get; }
 
     public bool HasSchema(string schemaName) => _schemaSet.Contains(schemaName);
 
@@ -138,6 +207,18 @@ public sealed class SchemaSnapshot
 
     public IReadOnlyList<TableInfo> GetTablesInSchema(string schema)
         => _tablesBySchema.TryGetValue(schema, out List<TableInfo>? list) ? list : EmptyTables;
+
+    public IReadOnlyList<FunctionInfo> GetFunctionsInSchema(string schema)
+        => _functionsBySchema.TryGetValue(schema, out List<FunctionInfo>? list) ? list : EmptyFunctions;
+
+    public IReadOnlyList<EnumTypeInfo> GetEnumsInSchema(string schema)
+        => _enumsBySchema.TryGetValue(schema, out List<EnumTypeInfo>? list) ? list : EmptyEnums;
+
+    public IReadOnlyList<SequenceInfo> GetSequencesInSchema(string schema)
+        => _sequencesBySchema.TryGetValue(schema, out List<SequenceInfo>? list) ? list : EmptySequences;
+
+    public IReadOnlyList<TriggerInfo> GetTriggersForTable(TableInfo table)
+        => _triggersByTable.TryGetValue(table.FullName, out List<TriggerInfo>? list) ? list : EmptyTriggers;
 
     public IReadOnlyList<ForeignKeyInfo> GetOutboundForeignKeys(TableInfo table)
         => _outboundFks.TryGetValue(table.FullName, out List<ForeignKeyInfo>? list) ? list : EmptyForeignKeys;
@@ -172,4 +253,8 @@ public sealed class SchemaSnapshot
 [JsonSerializable(typeof(ColumnInfo))]
 [JsonSerializable(typeof(ForeignKeyInfo))]
 [JsonSerializable(typeof(IndexInfo))]
+[JsonSerializable(typeof(FunctionInfo))]
+[JsonSerializable(typeof(EnumTypeInfo))]
+[JsonSerializable(typeof(SequenceInfo))]
+[JsonSerializable(typeof(TriggerInfo))]
 public partial class SchemaJsonContext : JsonSerializerContext;
