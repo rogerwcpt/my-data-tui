@@ -114,34 +114,37 @@ public sealed class ProfileStore
                 profileValid = false;
             }
 
-            if (string.IsNullOrWhiteSpace(p.Host))
-            {
-                errors.Add($"Profile '{p.Name}' is missing a required 'host'.");
-                profileValid = false;
-            }
-
-            if (p.Port is <= 0 or > 65535)
-            {
-                errors.Add($"Profile '{p.Name}' has invalid port {p.Port}. Must be 1–65535.");
-                profileValid = false;
-            }
-
             if (string.IsNullOrWhiteSpace(p.Database))
             {
                 errors.Add($"Profile '{p.Name}' is missing a required 'database'.");
                 profileValid = false;
             }
 
-            if (string.IsNullOrWhiteSpace(p.Username))
+            if (p.Dialect == DatabaseDialect.Postgres)
             {
-                errors.Add($"Profile '{p.Name}' is missing a required 'username'.");
-                profileValid = false;
-            }
+                if (string.IsNullOrWhiteSpace(p.Host))
+                {
+                    errors.Add($"Profile '{p.Name}' is missing a required 'host'.");
+                    profileValid = false;
+                }
 
-            if (!string.IsNullOrWhiteSpace(p.SslMode) && !ValidSslModes.Contains(p.SslMode))
-            {
-                errors.Add($"Profile '{p.Name}' has unknown sslMode '{p.SslMode}'. Valid: {string.Join(", ", ValidSslModes)}.");
-                profileValid = false;
+                if (p.Port is <= 0 or > 65535)
+                {
+                    errors.Add($"Profile '{p.Name}' has invalid port {p.Port}. Must be 1–65535.");
+                    profileValid = false;
+                }
+
+                if (string.IsNullOrWhiteSpace(p.Username))
+                {
+                    errors.Add($"Profile '{p.Name}' is missing a required 'username'.");
+                    profileValid = false;
+                }
+
+                if (!string.IsNullOrWhiteSpace(p.SslMode) && !ValidSslModes.Contains(p.SslMode))
+                {
+                    errors.Add($"Profile '{p.Name}' has unknown sslMode '{p.SslMode}'. Valid: {string.Join(", ", ValidSslModes)}.");
+                    profileValid = false;
+                }
             }
 
             if (profileValid)

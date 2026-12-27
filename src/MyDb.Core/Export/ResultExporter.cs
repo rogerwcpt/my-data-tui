@@ -10,6 +10,9 @@ public static class ResultExporter
 
     public static void Write(QueryResult result, OutputFormat format, TextWriter writer)
     {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(writer);
+
         switch (format)
         {
             case OutputFormat.Table:
@@ -27,10 +30,51 @@ public static class ResultExporter
             case OutputFormat.Markdown:
                 WriteMarkdown(result, writer);
                 break;
+            case OutputFormat.Xlsx:
+                throw new NotSupportedException("XLSX is a binary format. Use Write(QueryResult, OutputFormat, Stream) or WriteToFile(...) instead.");
             default:
                 throw new ArgumentOutOfRangeException(nameof(format), format, "Unsupported output format.");
         }
     }
+
+    public static void Write(QueryResult result, OutputFormat format, Stream outputStream, bool leaveOpen = true)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(outputStream);
+
+        using ResultStreamWriter streamWriter = ResultStreamWriter.Create(outputStream, format, result.Columns, leaveOpen: leaveOpen);
+        foreach (string?[] row in result.Rows)
+        {
+            streamWriter.WriteRow(row);
+        }
+
+        streamWriter.Complete();
+    }
+
+    public static void WriteToFile(QueryResult result, OutputFormat format, string filePath)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+
+        using ResultStreamWriter streamWriter = ResultStreamWriter.CreateFile(filePath, format, result.Columns);
+        foreach (string?[] row in result.Rows)
+        {
+            streamWriter.WriteRow(row);
+        }
+
+        streamWriter.Complete();
+    }
+
+    public static string GetFileExtension(OutputFormat format) => format switch
+    {
+        OutputFormat.Csv => ".csv",
+        OutputFormat.Xlsx => ".xlsx",
+        OutputFormat.Json => ".json",
+        OutputFormat.Jsonl => ".jsonl",
+        OutputFormat.Markdown => ".md",
+        OutputFormat.Table => ".txt",
+        _ => ".txt",
+    };
 
     public static string FormatToString(QueryResult result, OutputFormat format)
     {
@@ -150,17 +194,22 @@ public static class ResultExporter
     {
         foreach (string?[] row in result.Rows)
         {
-            using MemoryStream ms = new();
-            using (Utf8JsonWriter jw = new(ms, new JsonWriterOptions { Indented = false }))
-            {
-                WriteJsonRowObject(jw, result.Columns, row);
-            }
-
-            writer.WriteLine(Encoding.UTF8.GetString(ms.ToArray()));
+            WriteJsonlRow(result.Columns, row, writer);
         }
     }
 
-    private static void WriteJsonRowObject(Utf8JsonWriter jw, IReadOnlyList<ColumnMetadata> columns, string?[] row)
+    internal static void WriteJsonlRow(IReadOnlyList<ColumnMetadata> columns, string?[] row, TextWriter writer)
+    {
+        using MemoryStream ms = new();
+        using (Utf8JsonWriter jw = new(ms, new JsonWriterOptions { Indented = false }))
+        {
+            WriteJsonRowObject(jw, columns, row);
+        }
+
+        writer.WriteLine(Encoding.UTF8.GetString(ms.ToArray()));
+    }
+
+    internal static void WriteJsonRowObject(Utf8JsonWriter jw, IReadOnlyList<ColumnMetadata> columns, string?[] row)
     {
         jw.WriteStartObject();
         for (int c = 0; c < columns.Count; c++)
@@ -204,15 +253,20 @@ public static class ResultExporter
 
         foreach (string?[] row in result.Rows)
         {
-            string[] fields = new string[result.Columns.Count];
-            for (int c = 0; c < result.Columns.Count; c++)
-            {
-                string? val = c < row.Length ? row[c] : null;
-                fields[c] = val is null ? string.Empty : EscapeCsv(val);
-            }
-
-            writer.WriteLine(string.Join(",", fields));
+            WriteCsvRow(result.Columns, row, writer);
         }
+    }
+
+    internal static void WriteCsvRow(IReadOnlyList<ColumnMetadata> columns, string?[] row, TextWriter writer)
+    {
+        string[] fields = new string[columns.Count];
+        for (int c = 0; c < columns.Count; c++)
+        {
+            string? val = c < row.Length ? row[c] : null;
+            fields[c] = val is null ? string.Empty : EscapeCsv(val);
+        }
+
+        writer.WriteLine(string.Join(",", fields));
     }
 
     private static void WriteMarkdown(QueryResult result, TextWriter writer)
@@ -232,20 +286,25 @@ public static class ResultExporter
 
         foreach (string?[] row in result.Rows)
         {
-            writer.Write("| ");
-            string[] cells = new string[result.Columns.Count];
-            for (int c = 0; c < result.Columns.Count; c++)
-            {
-                string? val = c < row.Length ? row[c] : null;
-                cells[c] = val is null ? "_NULL_" : EscapeMarkdown(FlattenSingleLine(val));
-            }
-
-            writer.Write(string.Join(" | ", cells));
-            writer.WriteLine(" |");
+            WriteMarkdownRow(result.Columns, row, writer);
         }
     }
 
-    private static string EscapeCsv(string value)
+    internal static void WriteMarkdownRow(IReadOnlyList<ColumnMetadata> columns, string?[] row, TextWriter writer)
+    {
+        writer.Write("| ");
+        string[] cells = new string[columns.Count];
+        for (int c = 0; c < columns.Count; c++)
+        {
+            string? val = c < row.Length ? row[c] : null;
+            cells[c] = val is null ? "_NULL_" : EscapeMarkdown(FlattenSingleLine(val));
+        }
+
+        writer.Write(string.Join(" | ", cells));
+        writer.WriteLine(" |");
+    }
+
+    internal static string EscapeCsv(string value)
     {
         bool needsQuotes = value.IndexOfAny([',', '"', '\r', '\n']) >= 0;
         if (!needsQuotes)
@@ -256,7 +315,7 @@ public static class ResultExporter
         return $"\"{value.Replace("\"", "\"\"")}\"";
     }
 
-    private static string EscapeMarkdown(string value)
+    internal static string EscapeMarkdown(string value)
         => value.Replace("|", "\\|");
 
     private static string FlattenSingleLine(string value)

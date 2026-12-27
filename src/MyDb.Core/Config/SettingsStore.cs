@@ -31,7 +31,7 @@ public sealed class SettingsStore
 
         return loaded with
         {
-            DefaultMaxRows = loaded.DefaultMaxRows > 0 ? loaded.DefaultMaxRows : 1000,
+            DefaultMaxRows = loaded.DefaultMaxRows > 0 ? loaded.DefaultMaxRows : QueryExecutionOptions.DefaultPageSize,
             CommandTimeoutSeconds = loaded.CommandTimeoutSeconds > 0 ? loaded.CommandTimeoutSeconds : 30,
             Theme = string.Equals(loaded.Theme, "light", StringComparison.OrdinalIgnoreCase) ? "light" : "dark",
         };

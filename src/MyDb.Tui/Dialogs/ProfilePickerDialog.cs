@@ -2,7 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using MyDb.Core.Config;
 using MyDb.Core.Models;
-using MyDb.Postgres;
+using MyDb.Core.Providers;
 using Terminal.Gui.App;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
@@ -11,7 +11,8 @@ namespace MyDb.Tui.Dialogs;
 
 public sealed record ProfilePickerOutcome(
     ConnectionProfile? SelectedProfile,
-    ProfilesConfig UpdatedConfig);
+    ProfilesConfig UpdatedConfig,
+    string? PasswordOverride = null);
 
 public static class ProfilePickerDialog
 {
@@ -19,24 +20,28 @@ public static class ProfilePickerDialog
         IApplication app,
         ProfileStore profileStore,
         ProfilesConfig initialConfig,
-        PostgresQueryExecutor testExecutor)
+        DatabaseProviderRegistry providers,
+        IReadOnlyDictionary<string, string>? sessionPasswords = null)
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(profileStore);
         ArgumentNullException.ThrowIfNull(initialConfig);
-        ArgumentNullException.ThrowIfNull(testExecutor);
+        ArgumentNullException.ThrowIfNull(providers);
 
         List<ConnectionProfile> workingProfiles = [.. initialConfig.Profiles];
         string? defaultProfile = initialConfig.DefaultProfile;
+        Dictionary<string, string> workingPasswords = sessionPasswords is not null
+            ? new Dictionary<string, string>(sessionPasswords, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         ConnectionProfile? selected = null;
         bool useQuickConnect = false;
 
         Dialog dialog = new()
         {
-            Title = "PostgreSQL Profiles & Connection Manager (Ctrl+P)",
-            Width = 82,
-            Height = 22,
+            Title = "Database Profiles & Connection Manager (Ctrl+P)",
+            Width = 86,
+            Height = 23,
         };
 
         ObservableCollection<string> labels = [];
@@ -54,7 +59,7 @@ public static class ProfilePickerDialog
             X = 1,
             Y = 1,
             Width = Dim.Fill(1),
-            Height = 7,
+            Height = 6,
         };
         listView.SetSource(labels);
 
@@ -65,7 +70,10 @@ public static class ProfilePickerDialog
             {
                 string ro = p.ReadOnly ? "[RO]" : "[RW]";
                 string def = p.Name.Equals(defaultProfile, StringComparison.OrdinalIgnoreCase) ? "*" : " ";
-                labels.Add($"{def} {p.Name,-16} {p.Username}@{p.Host}:{p.Port}/{p.Database} {ro}");
+                string target = p.Dialect == DatabaseDialect.Sqlite
+                    ? $"[SQLite] {p.Database}"
+                    : $"[PG] {p.Username}@{p.Host}:{p.Port}/{p.Database}";
+                labels.Add($"{def} {p.Name,-16} {target} {ro}");
             }
 
             if (labels.Count > 0)
@@ -85,11 +93,11 @@ public static class ProfilePickerDialog
 
         RebuildLabels();
 
-        Button addBtn = new() { Text = "_Add", X = 1, Y = 9 };
+        Button addBtn = new() { Text = "_Add", X = 1, Y = 8 };
         addBtn.Accepting += (_, args) =>
         {
             args.Handled = true;
-            ProfileEditOutcome? created = ProfileEditorDialog.Show(app, existing: null, isCurrentlyDefault: workingProfiles.Count == 0, testExecutor);
+            ProfileEditOutcome? created = ProfileEditorDialog.Show(app, existing: null, isCurrentlyDefault: workingProfiles.Count == 0, providers);
             if (created is not null)
             {
                 int existingIdx = workingProfiles.FindIndex(p => p.Name.Equals(created.Profile.Name, StringComparison.OrdinalIgnoreCase));
@@ -108,12 +116,18 @@ public static class ProfilePickerDialog
                     defaultProfile = created.Profile.Name;
                 }
 
+                if (!string.IsNullOrEmpty(created.SessionPassword))
+                {
+                    workingPasswords[created.Profile.Name] = created.SessionPassword;
+                }
+
                 PersistProfiles();
                 RebuildLabels(existingIdx);
+                listView.SetFocus();
             }
         };
 
-        Button editBtn = new() { Text = "_Edit", X = Pos.Right(addBtn) + 2, Y = 9 };
+        Button editBtn = new() { Text = "_Edit", X = Pos.Right(addBtn) + 2, Y = 8 };
         editBtn.Accepting += (_, args) =>
         {
             args.Handled = true;
@@ -125,7 +139,8 @@ public static class ProfilePickerDialog
 
             ConnectionProfile current = workingProfiles[idx];
             bool isDef = current.Name.Equals(defaultProfile, StringComparison.OrdinalIgnoreCase);
-            ProfileEditOutcome? edited = ProfileEditorDialog.Show(app, current, isDef, testExecutor);
+            workingPasswords.TryGetValue(current.Name, out string? existingPw);
+            ProfileEditOutcome? edited = ProfileEditorDialog.Show(app, current, isDef, providers, existingPw);
             if (edited is not null)
             {
                 workingProfiles[idx] = edited.Profile;
@@ -138,12 +153,18 @@ public static class ProfilePickerDialog
                     defaultProfile = null;
                 }
 
+                if (!string.IsNullOrEmpty(edited.SessionPassword))
+                {
+                    workingPasswords[edited.Profile.Name] = edited.SessionPassword;
+                }
+
                 PersistProfiles();
                 RebuildLabels(idx);
+                listView.SetFocus();
             }
         };
 
-        Button deleteBtn = new() { Text = "_Delete", X = Pos.Right(editBtn) + 2, Y = 9 };
+        Button deleteBtn = new() { Text = "_Delete", X = Pos.Right(editBtn) + 2, Y = 8 };
         deleteBtn.Accepting += (_, args) =>
         {
             args.Handled = true;
@@ -164,6 +185,7 @@ public static class ProfilePickerDialog
             if (confirm == 0)
             {
                 workingProfiles.RemoveAt(idx);
+                workingPasswords.Remove(target.Name);
                 if (target.Name.Equals(defaultProfile, StringComparison.OrdinalIgnoreCase))
                 {
                     defaultProfile = workingProfiles.FirstOrDefault()?.Name;
@@ -174,16 +196,55 @@ public static class ProfilePickerDialog
             }
         };
 
-        Label quickLabel = new() { Text = "── Quick Connect (ad-hoc, not saved) ─────────────────────────────────────────", X = 1, Y = 11 };
+        Label quickLabel = new() { Text = "── Quick Connect (ad-hoc, not saved) ─────────────────────────────────────────────", X = 1, Y = 10 };
+
         Label hostLbl = new() { Text = "Host:", X = 1, Y = 12 };
-        TextField hostField = new() { Text = "127.0.0.1", X = 7, Y = 12, Width = 24 };
-        Label portLbl = new() { Text = "Port:", X = 33, Y = 12 };
-        TextField portField = new() { Text = "5432", X = 39, Y = 12, Width = 8 };
-        Label dbLbl = new() { Text = "DB:", X = 1, Y = 14 };
-        TextField dbField = new() { Text = "postgres", X = 7, Y = 14, Width = 24 };
-        Label userLbl = new() { Text = "User:", X = 33, Y = 14 };
-        TextField userField = new() { Text = "postgres", X = 39, Y = 14, Width = 20 };
-        CheckBox roCheck = new() { Text = "Read-Only", X = 1, Y = 16 };
+        TextField hostField = DialogStyles.StyleInput(new TextField { Text = "127.0.0.1", X = 11, Y = 12, Width = 24 });
+
+        Label portLbl = new() { Text = "Port:", X = 38, Y = 12 };
+        TextField portField = DialogStyles.StyleInput(new TextField { Text = "5432", X = 48, Y = 12, Width = 8 });
+
+        CheckBox roCheck = new() { Text = "Read-Only", X = 60, Y = 12 };
+        CheckBox sqliteQuickCheck = new() { Text = "SQLite", X = 73, Y = 12 };
+
+        Label dbLbl = new() { Text = "Database:", X = 1, Y = 14 };
+        TextField dbField = DialogStyles.StyleInput(new TextField { Text = "postgres", X = 11, Y = 14, Width = 24 });
+
+        Label userLbl = new() { Text = "Username:", X = 1, Y = 16 };
+        TextField userField = DialogStyles.StyleInput(new TextField { Text = "postgres", X = 11, Y = 16, Width = 24 });
+
+        Label passLbl = new() { Text = "Password:", X = 38, Y = 16 };
+        TextField passField = DialogStyles.StyleInput(new TextField { Text = string.Empty, X = 48, Y = 16, Width = 23, Secret = true });
+
+        CheckBox showPassCheck = new() { Text = "Show", X = 72, Y = 16, Value = CheckState.UnChecked };
+        showPassCheck.ValueChanged += (_, _) =>
+        {
+            passField.Secret = showPassCheck.Value != CheckState.Checked;
+            passField.SetNeedsDraw();
+        };
+
+        sqliteQuickCheck.ValueChanged += (_, _) =>
+        {
+            bool sq = sqliteQuickCheck.Value == CheckState.Checked;
+            dbLbl.Text = sq ? "File/Path:" : "Database:";
+            hostField.Enabled = !sq;
+            portField.Enabled = !sq;
+            userField.Enabled = !sq;
+            passField.Enabled = !sq;
+            if (sq && string.Equals(dbField.Text?.Trim(), "postgres", StringComparison.OrdinalIgnoreCase))
+            {
+                dbField.Text = ":memory:";
+            }
+
+            dialog.SetNeedsDraw();
+        };
+
+        passField.Accepting += (_, args) =>
+        {
+            useQuickConnect = true;
+            args.Handled = true;
+            app.RequestStop(dialog);
+        };
 
         Button connectBtn = new() { Text = "_Connect", IsDefault = workingProfiles.Count > 0 };
         connectBtn.Accepting += (_, args) =>
@@ -226,11 +287,16 @@ public static class ProfilePickerDialog
         dialog.Add(
             listLabel, listView,
             addBtn, editBtn, deleteBtn,
-            quickLabel, hostLbl, hostField, portLbl, portField, dbLbl, dbField, userLbl, userField, roCheck);
+            quickLabel,
+            hostLbl, hostField, portLbl, portField, roCheck, sqliteQuickCheck,
+            dbLbl, dbField,
+            userLbl, userField, passLbl, passField, showPassCheck);
 
         dialog.AddButton(connectBtn);
         dialog.AddButton(quickBtn);
         dialog.AddButton(cancelBtn);
+
+        DialogStyles.FocusOnOpen(dialog, workingProfiles.Count > 0 ? listView : hostField);
 
         app.Run(dialog);
         dialog.Dispose();
@@ -243,11 +309,27 @@ public static class ProfilePickerDialog
 
         if (selected is not null)
         {
-            return new ProfilePickerOutcome(selected, updatedConfig);
+            workingPasswords.TryGetValue(selected.Name, out string? savedPw);
+            return new ProfilePickerOutcome(selected, updatedConfig, savedPw);
         }
 
         if (useQuickConnect)
         {
+            if (sqliteQuickCheck.Value == CheckState.Checked)
+            {
+                string path = string.IsNullOrWhiteSpace(dbField.Text) ? ":memory:" : dbField.Text.Trim();
+                ConnectionProfile quickSqlite = new()
+                {
+                    Name = Path.GetFileName(path) is { Length: > 0 } fn ? fn : "sqlite",
+                    Dialect = DatabaseDialect.Sqlite,
+                    Database = path,
+                    ReadOnly = roCheck.Value == CheckState.Checked,
+                    BadgeColor = roCheck.Value == CheckState.Checked ? "red" : "green",
+                };
+
+                return new ProfilePickerOutcome(quickSqlite, updatedConfig);
+            }
+
             int port = int.TryParse(portField.Text, CultureInfo.InvariantCulture, out int parsedPort) && parsedPort is > 0 and <= 65535
                 ? parsedPort
                 : 5432;
@@ -255,6 +337,7 @@ public static class ProfilePickerDialog
             ConnectionProfile quick = new()
             {
                 Name = $"{dbField.Text}@{hostField.Text}",
+                Dialect = DatabaseDialect.Postgres,
                 Host = string.IsNullOrWhiteSpace(hostField.Text) ? "127.0.0.1" : hostField.Text.Trim(),
                 Port = port,
                 Database = string.IsNullOrWhiteSpace(dbField.Text) ? "postgres" : dbField.Text.Trim(),
@@ -263,7 +346,8 @@ public static class ProfilePickerDialog
                 BadgeColor = roCheck.Value == CheckState.Checked ? "red" : "green",
             };
 
-            return new ProfilePickerOutcome(quick, updatedConfig);
+            string? quickPw = string.IsNullOrEmpty(passField.Text) ? null : passField.Text;
+            return new ProfilePickerOutcome(quick, updatedConfig, quickPw);
         }
 
         return new ProfilePickerOutcome(null, updatedConfig);

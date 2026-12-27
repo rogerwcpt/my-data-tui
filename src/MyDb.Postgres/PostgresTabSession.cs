@@ -2,23 +2,16 @@ using System.Data;
 using System.Diagnostics;
 using MyDb.Core.Explain;
 using MyDb.Core.Models;
+using MyDb.Core.Providers;
 using Npgsql;
 
 namespace MyDb.Postgres;
-
-public enum SessionTransactionState
-{
-    Disconnected,
-    Idle,
-    InTransaction,
-    Aborted,
-}
 
 /// <summary>
 /// Dedicated per-tab PostgreSQL session preserving search_path, temporary tables, manual transactions,
 /// live transaction state tracking, EXPLAIN execution, and lazy streaming pagination ("Fetch Next Page").
 /// </summary>
-public sealed class PostgresTabSession : IAsyncDisposable
+public sealed class PostgresTabSession : ITabSession
 {
     private readonly ConnectionProfile _profile;
     private readonly string? _passwordOverride;
@@ -180,7 +173,7 @@ public sealed class PostgresTabSession : IAsyncDisposable
     /// Streams the next page of rows from the parked NpgsqlDataReader without re-executing the query.
     /// </summary>
     public async Task<QueryResult> FetchNextPageAsync(
-        int pageSize = 1000,
+        int pageSize = QueryExecutionOptions.DefaultPageSize,
         CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -211,7 +204,7 @@ public sealed class PostgresTabSession : IAsyncDisposable
                 }
             });
 
-            int limit = pageSize > 0 ? pageSize : 1000;
+            int limit = pageSize > 0 ? pageSize : QueryExecutionOptions.DefaultPageSize;
             List<string?[]> rows = [];
             bool stillHasMore = false;
 
@@ -255,6 +248,156 @@ public sealed class PostgresTabSession : IAsyncDisposable
         }
     }
 
+    public async Task<long> DrainRemainingRowsAsync(
+        Action<string?[]> onRow,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(onRow);
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Volatile.Write(ref _activeCts, linkedCts);
+
+        try
+        {
+            if (_parkedReader is null || _parkedCommand is null || _parkedReader.IsClosed)
+            {
+                await CloseParkedReaderUnsafeAsync().ConfigureAwait(false);
+                return 0;
+            }
+
+            NpgsqlCommand cmd = _parkedCommand;
+            NpgsqlDataReader reader = _parkedReader;
+
+            using CancellationTokenRegistration cancelReg = linkedCts.Token.Register(() =>
+            {
+                try
+                {
+                    cmd.Cancel();
+                }
+                catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException)
+                {
+                }
+            });
+
+            long drained = 0;
+            if (_bufferedNextRow is not null)
+            {
+                string?[] first = _bufferedNextRow;
+                _bufferedNextRow = null;
+                onRow(first);
+                drained++;
+            }
+
+            while (await reader.ReadAsync(linkedCts.Token).ConfigureAwait(false))
+            {
+                linkedCts.Token.ThrowIfCancellationRequested();
+                onRow(ReadRow(reader));
+                drained++;
+            }
+
+            return drained;
+        }
+        finally
+        {
+            await CloseParkedReaderUnsafeAsync().ConfigureAwait(false);
+            Volatile.Write(ref _activeCts, null);
+            _gate.Release();
+        }
+    }
+
+    public async Task<StreamedQuerySummary> ExecuteStreamingAsync(
+        string sql,
+        QueryExecutionOptions options,
+        Action<IReadOnlyList<ColumnMetadata>> onColumns,
+        Action<string?[]> onRow,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(onColumns);
+        ArgumentNullException.ThrowIfNull(onRow);
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        using CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        Volatile.Write(ref _activeCts, linkedCts);
+
+        try
+        {
+            await CloseParkedReaderUnsafeAsync().ConfigureAwait(false);
+            NpgsqlConnection conn = await EnsureOpenConnectionAsync(linkedCts.Token).ConfigureAwait(false);
+
+            Stopwatch sw = Stopwatch.StartNew();
+            await using NpgsqlCommand cmd = new(sql, conn)
+            {
+                CommandTimeout = options.CommandTimeoutSeconds >= 0 ? options.CommandTimeoutSeconds : 30,
+            };
+
+            using CancellationTokenRegistration cancelReg = linkedCts.Token.Register(() =>
+            {
+                try
+                {
+                    cmd.Cancel();
+                }
+                catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException)
+                {
+                }
+            });
+
+            try
+            {
+                await using NpgsqlDataReader reader = await cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, linkedCts.Token).ConfigureAwait(false);
+
+                List<ColumnMetadata> columns = new(reader.FieldCount);
+                for (int i = 0; i < reader.FieldCount; i++)
+                {
+                    columns.Add(PostgresValueFormatter.ReadColumnMetadata(reader, i));
+                }
+
+                onColumns(columns);
+
+                long maxRows = options.MaxRows > 0 ? options.MaxRows : long.MaxValue;
+                long rowCount = 0;
+
+                if (reader.FieldCount > 0)
+                {
+                    while (await reader.ReadAsync(linkedCts.Token).ConfigureAwait(false))
+                    {
+                        if (rowCount >= maxRows)
+                        {
+                            try
+                            {
+                                cmd.Cancel();
+                            }
+                            catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException)
+                            {
+                            }
+
+                            break;
+                        }
+
+                        onRow(ReadRow(reader));
+                        rowCount++;
+                    }
+                }
+
+                await reader.CloseAsync().ConfigureAwait(false);
+                UpdateTransactionStateAfterSuccess(sql);
+                sw.Stop();
+                return new StreamedQuerySummary(columns, rowCount, sw.ElapsedMilliseconds);
+            }
+            catch (PostgresException ex)
+            {
+                UpdateTransactionStateAfterError(ex);
+                throw;
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _activeCts, null);
+            _gate.Release();
+        }
+    }
+
     public async Task<ExplainPlanResult> ExplainAsync(
         string sql,
         bool analyze = false,
@@ -280,47 +423,7 @@ public sealed class PostgresTabSession : IAsyncDisposable
     public static SessionTransactionState ComputeNextTransactionState(
         SessionTransactionState current,
         string sql)
-    {
-        if (string.IsNullOrWhiteSpace(sql))
-        {
-            return current;
-        }
-
-        SessionTransactionState state = current == SessionTransactionState.Disconnected
-            ? SessionTransactionState.Idle
-            : current;
-
-        // Scan top-level statement verbs in sequence to track manual BEGIN/COMMIT/ROLLBACK.
-        string[] statements = sql.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        foreach (string stmt in statements)
-        {
-            string normalized = StripLeadingCommentsAndWhitespace(stmt);
-            if (string.IsNullOrEmpty(normalized))
-            {
-                continue;
-            }
-
-            if (StartsWithWord(normalized, "BEGIN") || StartsWithWord(normalized, "START"))
-            {
-                state = SessionTransactionState.InTransaction;
-            }
-            else if (StartsWithWord(normalized, "COMMIT") || StartsWithWord(normalized, "END"))
-            {
-                state = SessionTransactionState.Idle;
-            }
-            else if (StartsWithWord(normalized, "ROLLBACK"))
-            {
-                // ROLLBACK TO [SAVEPOINT] keeps the outer transaction open.
-                string rest = normalized["ROLLBACK".Length..].TrimStart();
-                if (!StartsWithWord(rest, "TO"))
-                {
-                    state = SessionTransactionState.Idle;
-                }
-            }
-        }
-
-        return state;
-    }
+        => TransactionStateTracker.ComputeNext(current, sql);
 
     private void UpdateTransactionStateAfterSuccess(string sql)
         => _txState = ComputeNextTransactionState(_txState, sql);
@@ -331,70 +434,6 @@ public sealed class PostgresTabSession : IAsyncDisposable
         {
             _txState = SessionTransactionState.Aborted;
         }
-    }
-
-    private static string StripLeadingCommentsAndWhitespace(string sql)
-    {
-        int i = 0;
-        int len = sql.Length;
-        while (i < len)
-        {
-            if (char.IsWhiteSpace(sql[i]))
-            {
-                i++;
-                continue;
-            }
-
-            if (sql[i] == '-' && i + 1 < len && sql[i + 1] == '-')
-            {
-                i += 2;
-                while (i < len && sql[i] != '\n')
-                {
-                    i++;
-                }
-
-                continue;
-            }
-
-            if (sql[i] == '/' && i + 1 < len && sql[i + 1] == '*')
-            {
-                i += 2;
-                int depth = 1;
-                while (i < len && depth > 0)
-                {
-                    if (sql[i] == '/' && i + 1 < len && sql[i + 1] == '*')
-                    {
-                        depth++;
-                        i += 2;
-                    }
-                    else if (sql[i] == '*' && i + 1 < len && sql[i + 1] == '/')
-                    {
-                        depth--;
-                        i += 2;
-                    }
-                    else
-                    {
-                        i++;
-                    }
-                }
-
-                continue;
-            }
-
-            break;
-        }
-
-        return i < len ? sql[i..] : string.Empty;
-    }
-
-    private static bool StartsWithWord(string text, string keyword)
-    {
-        if (!text.StartsWith(keyword, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        return text.Length == keyword.Length || !char.IsLetterOrDigit(text[keyword.Length]);
     }
 
     private static string?[] ReadRow(NpgsqlDataReader reader)

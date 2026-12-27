@@ -7,52 +7,101 @@ using Terminal.Gui.Views;
 
 namespace MyDb.Tui.Dialogs;
 
+public sealed record ExportRequest(
+    OutputFormat Format,
+    string FilePath,
+    bool ExportFullResultSet);
+
 /// <summary>
-/// Ctrl+E dialog exporting the active QueryResult to CSV, JSON, JSONL, or Markdown.
+/// Ctrl+E dialog configuring export format (CSV, XLSX, JSON, JSONL, Markdown),
+/// output path, and full-result-set vs loaded-rows scope.
 /// </summary>
 public static class ExportResultsDialog
 {
-    public static (bool Exported, string? Message) Show(IApplication app, QueryResult result)
+    public static ExportRequest? Show(IApplication app, QueryResult result)
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(result);
 
         if (result.Columns.Count == 0)
         {
-            return (false, "No query results to export.");
+            return null;
         }
 
-        bool exported = false;
-        string? message = null;
+        ExportRequest? request = null;
 
         Dialog dialog = new()
         {
             Title = "Export Results (Ctrl+E)",
-            Width = 68,
-            Height = 13,
+            Width = 74,
+            Height = 16,
         };
 
         Label fmtLbl = new() { Text = "Format:", X = 1, Y = 1 };
-        OutputFormat[] formats = [OutputFormat.Csv, OutputFormat.Json, OutputFormat.Jsonl, OutputFormat.Markdown];
-        ObservableCollection<string> fmtNames = new(["CSV (.csv)", "JSON (.json)", "JSON Lines (.jsonl)", "Markdown (.md)"]);
+        OutputFormat[] formats =
+        [
+            OutputFormat.Csv,
+            OutputFormat.Xlsx,
+            OutputFormat.Json,
+            OutputFormat.Jsonl,
+            OutputFormat.Markdown,
+        ];
+        ObservableCollection<string> fmtNames = new(
+        [
+            "CSV (.csv)",
+            "Excel (.xlsx)",
+            "JSON (.json)",
+            "JSON Lines (.jsonl)",
+            "Markdown (.md)",
+        ]);
 
         ListView fmtList = new()
         {
             X = 10,
             Y = 1,
-            Width = 26,
-            Height = 4,
+            Width = 28,
+            Height = 5,
         };
         fmtList.SetSource(fmtNames);
         fmtList.SelectedItem = 0;
 
-        Label pathLbl = new() { Text = "Path:", X = 1, Y = 6 };
+        Label pathLbl = new() { Text = "Path:", X = 1, Y = 7 };
         string defaultPath = Path.Combine(Environment.CurrentDirectory, $"export-{DateTime.Now:yyyyMMdd-HHmmss}.csv");
-        TextField pathField = new()
+        TextField pathField = DialogStyles.StyleInput(new TextField
         {
             Text = defaultPath,
             X = 10,
-            Y = 6,
+            Y = 7,
+            Width = Dim.Fill(1),
+        });
+
+        CheckBox? fullExportCheck = null;
+        Label? scopeInfoLabel = null;
+        if (result.WasTruncated)
+        {
+            fullExportCheck = new CheckBox
+            {
+                Text = $"Export full database result set (all rows, not just {result.Rows.Count:N0} loaded)",
+                X = 1,
+                Y = 9,
+                Value = CheckState.Checked,
+            };
+        }
+        else
+        {
+            scopeInfoLabel = new Label
+            {
+                Text = $"Scope: Complete result set ({result.Rows.Count:N0} row(s))",
+                X = 1,
+                Y = 9,
+            };
+        }
+
+        Label errorLbl = new()
+        {
+            Text = string.Empty,
+            X = 1,
+            Y = 11,
             Width = Dim.Fill(1),
         };
 
@@ -61,14 +110,7 @@ public static class ExportResultsDialog
             int idx = fmtList.SelectedItem ?? 0;
             if (idx >= 0 && idx < formats.Length && !string.IsNullOrWhiteSpace(pathField.Text))
             {
-                string ext = formats[idx] switch
-                {
-                    OutputFormat.Csv => ".csv",
-                    OutputFormat.Json => ".json",
-                    OutputFormat.Jsonl => ".jsonl",
-                    OutputFormat.Markdown => ".md",
-                    _ => ".txt",
-                };
+                string ext = ResultExporter.GetFileExtension(formats[idx]);
                 pathField.Text = Path.ChangeExtension(pathField.Text, ext);
             }
         };
@@ -81,29 +123,13 @@ public static class ExportResultsDialog
             string targetPath = pathField.Text?.Trim() ?? string.Empty;
             if (string.IsNullOrWhiteSpace(targetPath))
             {
-                message = "Export path cannot be empty.";
+                errorLbl.Text = "Export path cannot be empty.";
+                args.Handled = true;
                 return;
             }
 
-            try
-            {
-                string? dir = Path.GetDirectoryName(targetPath);
-                if (!string.IsNullOrEmpty(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
-
-                using StreamWriter sw = new(targetPath, append: false);
-                ResultExporter.Write(result, fmt, sw);
-                exported = true;
-                message = $"Exported {result.Rows.Count} row(s) as {fmt} to {targetPath}";
-            }
-            catch (Exception ex)
-            {
-                exported = false;
-                message = $"Export failed: {ex.Message}";
-            }
-
+            bool exportFull = fullExportCheck is null || fullExportCheck.Value == CheckState.Checked;
+            request = new ExportRequest(fmt, targetPath, exportFull);
             args.Handled = true;
             app.RequestStop(dialog);
         };
@@ -115,13 +141,23 @@ public static class ExportResultsDialog
             app.RequestStop(dialog);
         };
 
-        dialog.Add(fmtLbl, fmtList, pathLbl, pathField);
+        dialog.Add(fmtLbl, fmtList, pathLbl, pathField, errorLbl);
+        if (fullExportCheck is not null)
+        {
+            dialog.Add(fullExportCheck);
+        }
+        else if (scopeInfoLabel is not null)
+        {
+            dialog.Add(scopeInfoLabel);
+        }
+
         dialog.AddButton(exportBtn);
         dialog.AddButton(cancelBtn);
+        DialogStyles.FocusOnOpen(dialog, fmtList);
 
         app.Run(dialog);
         dialog.Dispose();
 
-        return (exported, message);
+        return request;
     }
 }

@@ -85,18 +85,18 @@ public sealed class SchemaSnapshot
             bySchema.Add(table);
         }
 
-        // Prioritize 'public' schema when resolving unqualified table names.
+        // Prioritize default schemas ('public' for PostgreSQL, 'main' for SQLite) when resolving unqualified table names.
         foreach (List<TableInfo> list in _tablesByShortName.Values)
         {
             if (list.Count > 1)
             {
                 list.Sort(static (a, b) =>
                 {
-                    bool aPub = a.Schema.Equals("public", StringComparison.OrdinalIgnoreCase);
-                    bool bPub = b.Schema.Equals("public", StringComparison.OrdinalIgnoreCase);
-                    if (aPub != bPub)
+                    bool aDefault = IsDefaultSchema(a.Schema);
+                    bool bDefault = IsDefaultSchema(b.Schema);
+                    if (aDefault != bDefault)
                     {
-                        return aPub ? -1 : 1;
+                        return aDefault ? -1 : 1;
                     }
 
                     return string.Compare(a.Schema, b.Schema, StringComparison.OrdinalIgnoreCase);
@@ -179,6 +179,10 @@ public sealed class SchemaSnapshot
     public IReadOnlyList<EnumTypeInfo> Enums { get; }
     public IReadOnlyList<SequenceInfo> Sequences { get; }
     public IReadOnlyList<TriggerInfo> Triggers { get; }
+
+    public static bool IsDefaultSchema(string schema)
+        => schema.Equals("public", StringComparison.OrdinalIgnoreCase) ||
+           schema.Equals("main", StringComparison.OrdinalIgnoreCase);
 
     public bool HasSchema(string schemaName) => _schemaSet.Contains(schemaName);
 

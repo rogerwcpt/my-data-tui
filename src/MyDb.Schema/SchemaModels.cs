@@ -18,7 +18,8 @@ public sealed record ColumnInfo(
     bool IsNullable,
     bool IsPrimaryKey,
     string? DefaultExpression = null,
-    int Ordinal = 0);
+    int Ordinal = 0,
+    IReadOnlyList<string>? JsonPaths = null);
 
 public sealed record IndexInfo(
     string Name,

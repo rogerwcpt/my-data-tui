@@ -16,6 +16,7 @@ public enum CompletionItemKind
     Schema,
     Keyword,
     Function,
+    JsonKey,
 }
 
 public sealed record CompletionItem(
@@ -31,18 +32,19 @@ public sealed record CompletionOptions
 {
     public int MaxItems { get; init; } = 30;
     public IReadOnlyDictionary<(string TableA, string TableB), int>? RecentJoinPairs { get; init; }
+    public IReadOnlyDictionary<string, IReadOnlyList<string>>? ObservedJsonPaths { get; init; }
+    public string? Dialect { get; init; }
 }
 
 /// <summary>
-/// Pure C#, lock-free, FK-aware SQL completion engine designed for DataGrip-grade JOIN and column suggestions.
+/// Pure C#, lock-free, FK-aware SQL completion engine supporting DataGrip-grade JOIN/ON snippets,
+/// derived tables, correlated subqueries, JSON/JSONB path completion, and built-in/schema function signatures.
 /// </summary>
 public static class SqlCompletionEngine
 {
     private static readonly string[] SelectKeywords =
     [
-        "DISTINCT", "COUNT(*)", "COALESCE()", "CASE WHEN", "CAST()", "NOW()", "CURRENT_TIMESTAMP",
-        "SUM()", "AVG()", "MIN()", "MAX()", "STRING_AGG()", "JSONB_AGG()", "ROW_NUMBER() OVER ()",
-        "FROM", "AS",
+        "DISTINCT", "CASE WHEN", "CAST()", "CURRENT_TIMESTAMP", "FROM", "AS",
     ];
 
     private static readonly string[] WhereKeywords =
@@ -74,7 +76,11 @@ public static class SqlCompletionEngine
 
         List<CompletionItem> candidates = [];
 
-        if (!string.IsNullOrEmpty(ctx.DotQualifier))
+        if (ctx.JsonContext is not null)
+        {
+            AddJsonPathCompletions(ctx, snapshot, options, candidates);
+        }
+        else if (!string.IsNullOrEmpty(ctx.DotQualifier))
         {
             AddDotQualifiedCompletions(ctx, snapshot, candidates);
         }
@@ -86,7 +92,7 @@ public static class SqlCompletionEngine
                     AddJoinCompletions(ctx, snapshot, options, candidates);
                     break;
                 case SqlClause.On:
-                    AddOnCompletions(ctx, snapshot, candidates);
+                    AddOnCompletions(ctx, snapshot, options, candidates);
                     break;
                 case SqlClause.From:
                 case SqlClause.InsertInto:
@@ -101,7 +107,7 @@ public static class SqlCompletionEngine
                 case SqlClause.OrderBy:
                 case SqlClause.Set:
                 case SqlClause.Returning:
-                    AddColumnAndExpressionCompletions(ctx, snapshot, candidates);
+                    AddColumnAndExpressionCompletions(ctx, snapshot, options, candidates);
                     break;
                 default:
                     AddFallbackCompletions(ctx, snapshot, candidates);
@@ -127,6 +133,192 @@ public static class SqlCompletionEngine
             .ToList();
     }
 
+    /// <summary>
+    /// Returns live function signature help (parameters, active parameter index, and return type)
+    /// when the cursor is inside a built-in or user-defined SQL function call.
+    /// </summary>
+    public static FunctionSignatureHelp? GetSignatureHelp(
+        string sql,
+        int cursorOffset,
+        SchemaSnapshot snapshot,
+        CompletionOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        (string FunctionName, int ActiveParameterIndex)? call = SqlScopeAnalyzer.FindEnclosingFunctionCall(sql, cursorOffset);
+        if (call is null)
+        {
+            return null;
+        }
+
+        IReadOnlyList<SqlFunctionSignature> sigs = BuiltInFunctionCatalog.FindSignatures(
+            call.Value.FunctionName,
+            snapshot,
+            options?.Dialect);
+
+        if (sigs.Count == 0)
+        {
+            return null;
+        }
+
+        return new FunctionSignatureHelp(call.Value.FunctionName, call.Value.ActiveParameterIndex, sigs);
+    }
+
+    private static void AddJsonPathCompletions(
+        SqlCompletionContext ctx,
+        SchemaSnapshot snapshot,
+        CompletionOptions options,
+        List<CompletionItem> candidates)
+    {
+        JsonPathCompletionContext jsonCtx = ctx.JsonContext!;
+        HashSet<string> allPaths = new(StringComparer.Ordinal);
+
+        // Locate the referenced column on a table in scope (or fallback to any matching column in scope).
+        TableReference? targetRef = null;
+        if (!string.IsNullOrEmpty(jsonCtx.TableQualifier))
+        {
+            targetRef = ctx.TablesInScope.FirstOrDefault(r =>
+                (r.Alias is not null && r.Alias.Equals(jsonCtx.TableQualifier, StringComparison.OrdinalIgnoreCase)) ||
+                r.TableName.Equals(jsonCtx.TableQualifier, StringComparison.OrdinalIgnoreCase));
+        }
+
+        IEnumerable<TableReference> searchRefs = targetRef is not null ? [targetRef] : ctx.TablesInScope;
+        foreach (TableReference r in searchRefs)
+        {
+            TableInfo? tbl = r.ResolvedTable;
+            string colName = jsonCtx.ColumnName;
+
+            if (tbl is null && r.DerivedColumns is not null)
+            {
+                InferredColumn? derived = r.DerivedColumns.FirstOrDefault(c =>
+                    c.Name.Equals(jsonCtx.ColumnName, StringComparison.OrdinalIgnoreCase));
+                if (derived?.SourceTable is not null && !string.IsNullOrEmpty(derived.SourceColumn))
+                {
+                    tbl = derived.SourceTable;
+                    colName = derived.SourceColumn;
+                }
+            }
+
+            if (tbl is not null)
+            {
+                ColumnInfo? col = tbl.FindColumn(colName);
+                if (col?.JsonPaths is not null)
+                {
+                    foreach (string p in col.JsonPaths)
+                    {
+                        allPaths.Add(p);
+                    }
+                }
+
+                CollectObservedPaths(options.ObservedJsonPaths, $"{tbl.FullName}.{colName}", allPaths);
+                CollectObservedPaths(options.ObservedJsonPaths, $"{tbl.Name}.{colName}", allPaths);
+            }
+        }
+
+        // Also check column-only fallback in ObservedJsonPaths.
+        CollectObservedPaths(options.ObservedJsonPaths, jsonCtx.ColumnName, allPaths);
+
+        // If user hasn't typed FROM yet, fall back to matching columns with JsonPaths across the snapshot.
+        if (allPaths.Count == 0 && ctx.TablesInScope.Count == 0)
+        {
+            foreach (TableInfo tbl in snapshot.Tables)
+            {
+                ColumnInfo? col = tbl.FindColumn(jsonCtx.ColumnName);
+                if (col?.JsonPaths is not null)
+                {
+                    foreach (string p in col.JsonPaths)
+                    {
+                        allPaths.Add(p);
+                    }
+                }
+            }
+        }
+
+        if (allPaths.Count == 0)
+        {
+            return;
+        }
+
+        // Match children at the current ParentPath depth.
+        string parentPrefix = jsonCtx.ParentPath.Count > 0
+            ? string.Join('.', jsonCtx.ParentPath) + "."
+            : string.Empty;
+
+        Dictionary<string, bool> childKeysHasNested = new(StringComparer.Ordinal);
+        foreach (string path in allPaths)
+        {
+            if (parentPrefix.Length > 0)
+            {
+                if (!path.StartsWith(parentPrefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                string remainder = path[parentPrefix.Length..];
+                if (string.IsNullOrEmpty(remainder))
+                {
+                    continue;
+                }
+
+                int dot = remainder.IndexOf('.', StringComparison.Ordinal);
+                string key = dot > 0 ? remainder[..dot] : remainder;
+                bool hasChildren = dot > 0;
+                childKeysHasNested[key] = childKeysHasNested.TryGetValue(key, out bool prev) ? (prev || hasChildren) : hasChildren;
+            }
+            else
+            {
+                int dot = path.IndexOf('.', StringComparison.Ordinal);
+                string key = dot > 0 ? path[..dot] : path;
+                bool hasChildren = dot > 0;
+                childKeysHasNested[key] = childKeysHasNested.TryGetValue(key, out bool prev) ? (prev || hasChildren) : hasChildren;
+            }
+        }
+
+        foreach ((string key, bool hasNested) in childKeysHasNested)
+        {
+            int? fuzzy = FuzzyMatcher.Score(key, ctx.Prefix);
+            if (fuzzy is null)
+            {
+                continue;
+            }
+
+            string insertText = jsonCtx.InsideQuotes
+                ? key
+                : (jsonCtx.IsPathArraySyntax ? $"'{{{key}}}'" : $"'{key}'");
+
+            string detail = hasNested
+                ? $"json object ({jsonCtx.ColumnName})"
+                : $"json key ({jsonCtx.ColumnName})";
+
+            candidates.Add(new CompletionItem(
+                Label: key,
+                InsertText: insertText,
+                Kind: CompletionItemKind.JsonKey,
+                Detail: detail,
+                Score: 650 + fuzzy.Value + (hasNested ? 15 : 0),
+                ReplaceStart: ctx.ReplaceStart,
+                ReplaceLength: ctx.ReplaceLength));
+        }
+    }
+
+    private static void CollectObservedPaths(
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? observed,
+        string key,
+        HashSet<string> target)
+    {
+        if (observed is null)
+        {
+            return;
+        }
+
+        if (observed.TryGetValue(key, out IReadOnlyList<string>? paths))
+        {
+            foreach (string p in paths)
+            {
+                target.Add(p);
+            }
+        }
+    }
+
     private static void AddDotQualifiedCompletions(
         SqlCompletionContext ctx,
         SchemaSnapshot snapshot,
@@ -134,15 +326,14 @@ public static class SqlCompletionEngine
     {
         string qualifier = ctx.DotQualifier!;
 
-        // 1. Check in-scope table/CTE aliases and names first.
+        // 1. Check in-scope table/CTE/derived-table aliases and names first (inner scope preferred).
         TableReference? matchedRef = ctx.TablesInScope.FirstOrDefault(r =>
-            (r.ResolvedTable is not null || r.ResolvedCte is not null) &&
+            r.HasResolvedColumns &&
             ((r.Alias is not null && r.Alias.Equals(qualifier, StringComparison.OrdinalIgnoreCase)) ||
              r.TableName.Equals(qualifier, StringComparison.OrdinalIgnoreCase)));
 
         if (matchedRef is not null)
         {
-            // Determine if there's an FK-expected target column on the RHS of ON <lhsQual>.<lhsCol> = <qualifier>.
             HashSet<string>? fkBoostColumns = ResolveExpectedOnRhsColumns(ctx, snapshot, matchedRef);
 
             if (matchedRef.ResolvedTable is TableInfo table)
@@ -164,9 +355,10 @@ public static class SqlCompletionEngine
                         _ => string.Empty,
                     };
 
+                    string scopeSuffix = matchedRef.IsOuterScope ? " • outer" : string.Empty;
                     string detail = string.IsNullOrEmpty(badge)
-                        ? $"{col.DataType}{(col.IsNullable ? " NULL" : " NOT NULL")}"
-                        : $"{badge} • {col.DataType}";
+                        ? $"{col.DataType}{(col.IsNullable ? " NULL" : " NOT NULL")}{scopeSuffix}"
+                        : $"{badge} • {col.DataType}{scopeSuffix}";
 
                     int bonus = (col.IsPrimaryKey ? 30 : 0) + (isFk ? 15 : 0);
                     if (fkBoostColumns is not null && fkBoostColumns.Contains(col.Name))
@@ -184,31 +376,82 @@ public static class SqlCompletionEngine
                         ReplaceLength: ctx.ReplaceLength));
                 }
             }
-            else if (matchedRef.ResolvedCte is CteDefinition cte)
+            else if (matchedRef.DerivedColumns is not null)
             {
-                foreach (string colName in cte.Columns)
+                foreach (InferredColumn col in matchedRef.DerivedColumns)
                 {
-                    int? fuzzy = FuzzyMatcher.Score(colName, ctx.Prefix);
+                    int? fuzzy = FuzzyMatcher.Score(col.Name, ctx.Prefix);
                     if (fuzzy is null)
                     {
                         continue;
                     }
 
+                    string detail = string.IsNullOrEmpty(col.DataType)
+                        ? $"subquery {matchedRef.EffectiveQualifier}"
+                        : $"{col.DataType} • subquery {matchedRef.EffectiveQualifier}";
+
                     candidates.Add(new CompletionItem(
-                        Label: colName,
-                        InsertText: colName,
+                        Label: col.Name,
+                        InsertText: col.Name,
                         Kind: CompletionItemKind.Column,
-                        Detail: $"CTE {cte.Name}",
+                        Detail: detail,
                         Score: fuzzy.Value + 400,
                         ReplaceStart: ctx.ReplaceStart,
                         ReplaceLength: ctx.ReplaceLength));
+                }
+            }
+            else if (matchedRef.ResolvedCte is CteDefinition cte)
+            {
+                if (cte.InferredColumns is not null)
+                {
+                    foreach (InferredColumn col in cte.InferredColumns)
+                    {
+                        int? fuzzy = FuzzyMatcher.Score(col.Name, ctx.Prefix);
+                        if (fuzzy is null)
+                        {
+                            continue;
+                        }
+
+                        string detail = string.IsNullOrEmpty(col.DataType)
+                            ? $"CTE {cte.Name}"
+                            : $"{col.DataType} • CTE {cte.Name}";
+
+                        candidates.Add(new CompletionItem(
+                            Label: col.Name,
+                            InsertText: col.Name,
+                            Kind: CompletionItemKind.Column,
+                            Detail: detail,
+                            Score: fuzzy.Value + 400,
+                            ReplaceStart: ctx.ReplaceStart,
+                            ReplaceLength: ctx.ReplaceLength));
+                    }
+                }
+                else
+                {
+                    foreach (string colName in cte.Columns)
+                    {
+                        int? fuzzy = FuzzyMatcher.Score(colName, ctx.Prefix);
+                        if (fuzzy is null)
+                        {
+                            continue;
+                        }
+
+                        candidates.Add(new CompletionItem(
+                            Label: colName,
+                            InsertText: colName,
+                            Kind: CompletionItemKind.Column,
+                            Detail: $"CTE {cte.Name}",
+                            Score: fuzzy.Value + 400,
+                            ReplaceStart: ctx.ReplaceStart,
+                            ReplaceLength: ctx.ReplaceLength));
+                    }
                 }
             }
 
             return;
         }
 
-        // 2. Check schema qualification (e.g. "public." or "analytics.").
+        // 2. Check schema qualification (e.g. "public." or "analytics." or "main.").
         if (snapshot.HasSchema(qualifier))
         {
             foreach (TableInfo table in snapshot.GetTablesInSchema(qualifier))
@@ -232,6 +475,24 @@ public static class SqlCompletionEngine
                     ReplaceStart: ctx.ReplaceStart,
                     ReplaceLength: ctx.ReplaceLength));
             }
+
+            foreach (FunctionInfo fn in snapshot.GetFunctionsInSchema(qualifier))
+            {
+                int? fuzzy = FuzzyMatcher.Score(fn.Name, ctx.Prefix);
+                if (fuzzy is null)
+                {
+                    continue;
+                }
+
+                candidates.Add(new CompletionItem(
+                    Label: $"{fn.Name}({fn.Arguments})",
+                    InsertText: $"{fn.Name}()",
+                    Kind: CompletionItemKind.Function,
+                    Detail: $"-> {fn.ReturnType} ({fn.Language})",
+                    Score: fuzzy.Value + 310,
+                    ReplaceStart: ctx.ReplaceStart,
+                    ReplaceLength: ctx.ReplaceLength));
+            }
         }
     }
 
@@ -244,10 +505,10 @@ public static class SqlCompletionEngine
         HashSet<string> usedAliases = CollectUsedAliases(ctx.TablesInScope);
         HashSet<string> explicitFkPairs = new(StringComparer.OrdinalIgnoreCase);
 
-        // 1. Explicit FK relationships (outbound & inbound from every resolved table in scope).
+        // 1. Explicit FK relationships (outbound & inbound from every resolved table in current scope).
         foreach (TableReference sourceRef in ctx.TablesInScope)
         {
-            if (sourceRef.ResolvedTable is not TableInfo sourceTable)
+            if (sourceRef.IsOuterScope || sourceRef.ResolvedTable is not TableInfo sourceTable)
             {
                 continue;
             }
@@ -326,7 +587,7 @@ public static class SqlCompletionEngine
         // 2. Implicit naming-convention joins (when databases omit explicit FK constraints).
         foreach (TableReference sourceRef in ctx.TablesInScope)
         {
-            if (sourceRef.ResolvedTable is not TableInfo sourceTable)
+            if (sourceRef.IsOuterScope || sourceRef.ResolvedTable is not TableInfo sourceTable)
             {
                 continue;
             }
@@ -426,9 +687,10 @@ public static class SqlCompletionEngine
     private static void AddOnCompletions(
         SqlCompletionContext ctx,
         SchemaSnapshot snapshot,
+        CompletionOptions options,
         List<CompletionItem> candidates)
     {
-        TableReference? rightRef = ctx.PendingJoinTable ?? (ctx.TablesInScope.Count > 0 ? ctx.TablesInScope[^1] : null);
+        TableReference? rightRef = ctx.PendingJoinTable ?? ctx.TablesInScope.LastOrDefault(static r => !r.IsOuterScope);
         if (rightRef?.ResolvedTable is TableInfo rightTable)
         {
             HashSet<string> emittedPairs = new(StringComparer.OrdinalIgnoreCase);
@@ -515,9 +777,70 @@ public static class SqlCompletionEngine
                 }
             }
         }
+        else if (rightRef?.DerivedColumns is not null && rightRef.DerivedColumns.Count > 0)
+        {
+            // Suggest ON conditions linking derived table columns (via source FK or naming heuristic) to prior tables in scope.
+            foreach (TableReference leftRef in ctx.TablesInScope)
+            {
+                if (ReferenceEquals(leftRef, rightRef) || leftRef.ResolvedTable is not TableInfo leftTable)
+                {
+                    continue;
+                }
+
+                foreach (InferredColumn dCol in rightRef.DerivedColumns)
+                {
+                    string? matchedLeftCol = null;
+                    string detail = "Subquery ON (naming heuristic)";
+
+                    if (dCol.SourceTable is not null && !string.IsNullOrEmpty(dCol.SourceColumn))
+                    {
+                        foreach (ForeignKeyInfo fk in snapshot.GetOutboundForeignKeys(dCol.SourceTable))
+                        {
+                            if (fk.ToFullName.Equals(leftTable.FullName, StringComparison.OrdinalIgnoreCase) &&
+                                fk.FromColumns.Count == 1 &&
+                                fk.FromColumns[0].Equals(dCol.SourceColumn, StringComparison.OrdinalIgnoreCase))
+                            {
+                                matchedLeftCol = fk.ToColumns[0];
+                                detail = $"FK {fk.Name} (via subquery)";
+                                break;
+                            }
+                        }
+                    }
+
+                    if (matchedLeftCol is null && leftTable.FindColumn("id") is not null)
+                    {
+                        foreach (string fkCandidate in BuildFkColumnCandidates(leftTable.Name))
+                        {
+                            if (dCol.Name.Equals(fkCandidate, StringComparison.OrdinalIgnoreCase))
+                            {
+                                matchedLeftCol = "id";
+                                break;
+                            }
+                        }
+                    }
+
+                    if (matchedLeftCol is not null)
+                    {
+                        string cond = $"{rightRef.EffectiveQualifier}.{dCol.Name} = {leftRef.EffectiveQualifier}.{matchedLeftCol}";
+                        int? fuzzy = FuzzyMatcher.Score(cond, ctx.Prefix);
+                        if (fuzzy is not null)
+                        {
+                            candidates.Add(new CompletionItem(
+                                Label: cond,
+                                InsertText: cond,
+                                Kind: CompletionItemKind.OnCondition,
+                                Detail: detail,
+                                Score: 920 + fuzzy.Value,
+                                ReplaceStart: ctx.ReplaceStart,
+                                ReplaceLength: ctx.ReplaceLength));
+                        }
+                    }
+                }
+            }
+        }
 
         // Also offer in-scope aliases and qualified columns.
-        AddColumnAndExpressionCompletions(ctx, snapshot, candidates);
+        AddColumnAndExpressionCompletions(ctx, snapshot, options, candidates);
     }
 
     private static void AddRelationCompletions(
@@ -556,14 +879,14 @@ public static class SqlCompletionEngine
                 ? CompletionItemKind.View
                 : CompletionItemKind.Table;
 
-            int publicBonus = table.Schema.Equals("public", StringComparison.OrdinalIgnoreCase) ? 20 : 0;
+            int defaultSchemaBonus = SchemaSnapshot.IsDefaultSchema(table.Schema) ? 20 : 0;
 
             candidates.Add(new CompletionItem(
                 Label: refText,
                 InsertText: refText,
                 Kind: kind,
                 Detail: $"{table.FullName} ({table.Kind})",
-                Score: 600 + publicBonus + fuzzy.Value,
+                Score: 600 + defaultSchemaBonus + fuzzy.Value,
                 ReplaceStart: ctx.ReplaceStart,
                 ReplaceLength: ctx.ReplaceLength));
         }
@@ -574,23 +897,33 @@ public static class SqlCompletionEngine
     private static void AddColumnAndExpressionCompletions(
         SqlCompletionContext ctx,
         SchemaSnapshot snapshot,
+        CompletionOptions options,
         List<CompletionItem> candidates)
     {
         bool multipleTables = ctx.TablesInScope.Count > 1;
 
         foreach (TableReference tblRef in ctx.TablesInScope)
         {
-            // Suggest alias/table qualifier itself (e.g., "u" -> "u.")
             string qual = tblRef.EffectiveQualifier;
+            int outerPenalty = tblRef.IsOuterScope ? -25 : 0;
+
             int? qualFuzzy = FuzzyMatcher.Score(qual, ctx.Prefix);
             if (qualFuzzy is not null)
             {
+                string detail = tblRef.Alias is not null
+                    ? (tblRef.DerivedColumns is not null ? $"subquery {qual}" : $"alias → {tblRef.TableName}")
+                    : tblRef.TableName;
+                if (tblRef.IsOuterScope)
+                {
+                    detail += " (outer)";
+                }
+
                 candidates.Add(new CompletionItem(
                     Label: qual,
                     InsertText: qual,
                     Kind: CompletionItemKind.Alias,
-                    Detail: tblRef.Alias is not null ? $"alias → {tblRef.TableName}" : tblRef.TableName,
-                    Score: 520 + qualFuzzy.Value,
+                    Detail: detail,
+                    Score: 520 + outerPenalty + qualFuzzy.Value,
                     ReplaceStart: ctx.ReplaceStart,
                     ReplaceLength: ctx.ReplaceLength));
             }
@@ -608,12 +941,36 @@ public static class SqlCompletionEngine
                     }
 
                     string pkTag = col.IsPrimaryKey ? "PK • " : string.Empty;
+                    string outerTag = tblRef.IsOuterScope ? " • outer" : string.Empty;
                     candidates.Add(new CompletionItem(
                         Label: insert,
                         InsertText: insert,
                         Kind: CompletionItemKind.Column,
-                        Detail: $"{pkTag}{col.DataType} ({table.Name})",
-                        Score: 550 + fuzzy.Value + (col.IsPrimaryKey ? 20 : 0),
+                        Detail: $"{pkTag}{col.DataType} ({table.Name}){outerTag}",
+                        Score: 550 + outerPenalty + fuzzy.Value + (col.IsPrimaryKey ? 20 : 0),
+                        ReplaceStart: ctx.ReplaceStart,
+                        ReplaceLength: ctx.ReplaceLength));
+                }
+            }
+            else if (tblRef.DerivedColumns is not null)
+            {
+                foreach (InferredColumn col in tblRef.DerivedColumns)
+                {
+                    string insert = multipleTables ? $"{qual}.{col.Name}" : col.Name;
+                    int? fuzzy = FuzzyMatcher.Score(col.Name, ctx.Prefix)
+                        ?? (multipleTables ? FuzzyMatcher.Score(insert, ctx.Prefix) : null);
+                    if (fuzzy is null)
+                    {
+                        continue;
+                    }
+
+                    string dt = string.IsNullOrEmpty(col.DataType) ? string.Empty : $"{col.DataType} • ";
+                    candidates.Add(new CompletionItem(
+                        Label: insert,
+                        InsertText: insert,
+                        Kind: CompletionItemKind.Column,
+                        Detail: $"{dt}subquery {qual}",
+                        Score: 550 + outerPenalty + fuzzy.Value,
                         ReplaceStart: ctx.ReplaceStart,
                         ReplaceLength: ctx.ReplaceLength));
                 }
@@ -635,11 +992,54 @@ public static class SqlCompletionEngine
                         InsertText: insert,
                         Kind: CompletionItemKind.Column,
                         Detail: $"CTE {cte.Name}",
-                        Score: 550 + fuzzy.Value,
+                        Score: 550 + outerPenalty + fuzzy.Value,
                         ReplaceStart: ctx.ReplaceStart,
                         ReplaceLength: ctx.ReplaceLength));
                 }
             }
+        }
+
+        // User-defined functions from SchemaSnapshot
+        foreach (FunctionInfo fn in snapshot.Functions)
+        {
+            if (fn.IsProcedure)
+            {
+                continue;
+            }
+
+            int? fuzzy = FuzzyMatcher.Score(fn.Name, ctx.Prefix);
+            if (fuzzy is null)
+            {
+                continue;
+            }
+
+            candidates.Add(new CompletionItem(
+                Label: $"{fn.Name}({fn.Arguments})",
+                InsertText: $"{fn.Name}()",
+                Kind: CompletionItemKind.Function,
+                Detail: $"-> {fn.ReturnType} ({fn.Schema}.{fn.Name})",
+                Score: 260 + fuzzy.Value,
+                ReplaceStart: ctx.ReplaceStart,
+                ReplaceLength: ctx.ReplaceLength));
+        }
+
+        // Built-in functions for the active dialect (with signature & return-type hints)
+        foreach (SqlFunctionSignature fn in BuiltInFunctionCatalog.GetForDialect(options.Dialect))
+        {
+            int? fuzzy = FuzzyMatcher.Score(fn.Name, ctx.Prefix);
+            if (fuzzy is null)
+            {
+                continue;
+            }
+
+            candidates.Add(new CompletionItem(
+                Label: $"{fn.Name}({fn.Arguments})",
+                InsertText: $"{fn.Name}()",
+                Kind: CompletionItemKind.Function,
+                Detail: $"-> {fn.ReturnType} • {fn.Description}",
+                Score: 230 + fuzzy.Value,
+                ReplaceStart: ctx.ReplaceStart,
+                ReplaceLength: ctx.ReplaceLength));
         }
 
         string[] keywords = ctx.Clause == SqlClause.Select ? SelectKeywords : WhereKeywords;
@@ -776,7 +1176,6 @@ public static class SqlCompletionEngine
         TableInfo sourceTable,
         TableInfo targetTable)
     {
-        // Direction A: sourceTable has <target_singular>_id and targetTable has id
         if (targetTable.FindColumn("id") is not null)
         {
             foreach (string candidateFk in BuildFkColumnCandidates(targetTable.Name))
@@ -789,7 +1188,6 @@ public static class SqlCompletionEngine
             }
         }
 
-        // Direction B: targetTable has <source_singular>_id and sourceTable has id
         if (sourceTable.FindColumn("id") is not null)
         {
             foreach (string candidateFk in BuildFkColumnCandidates(sourceTable.Name))
@@ -854,7 +1252,7 @@ public static class SqlCompletionEngine
     }
 
     private static string FormatTableReference(TableInfo table)
-        => table.Schema.Equals("public", StringComparison.OrdinalIgnoreCase)
+        => SchemaSnapshot.IsDefaultSchema(table.Schema)
             ? table.Name
             : table.FullName;
 
@@ -901,4 +1299,6 @@ public static class SqlCompletionEngine
     WriteIndented = true)]
 [JsonSerializable(typeof(CompletionItem))]
 [JsonSerializable(typeof(IReadOnlyList<CompletionItem>))]
+[JsonSerializable(typeof(SqlFunctionSignature))]
+[JsonSerializable(typeof(FunctionSignatureHelp))]
 public partial class CompletionJsonContext : JsonSerializerContext;

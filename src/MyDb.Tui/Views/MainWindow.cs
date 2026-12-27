@@ -1,11 +1,14 @@
 using MyDb.Completion;
+using MyDb.Completion.Lsp;
 using MyDb.Core.Config;
 using MyDb.Core.Export;
 using MyDb.Core.History;
 using MyDb.Core.Models;
+using MyDb.Core.Providers;
 using MyDb.Core.Safety;
 using MyDb.Postgres;
 using MyDb.Schema;
+using MyDb.Sqlite;
 using MyDb.Tui.Dialogs;
 using MyDb.Tui.State;
 using Terminal.Gui.App;
@@ -36,15 +39,19 @@ public sealed class MainWindow : Window
     private readonly HistoryStore _historyStore;
     private readonly WorkspaceStore _workspaceStore;
     private readonly SavedQueryStore _savedQueryStore;
-    private readonly PostgresQueryExecutor _pooledExecutor;
-    private readonly PostgresSchemaIntrospector _introspector;
+    private readonly DatabaseProviderRegistry _providers;
     private readonly SchemaCache _schemaCache = new();
     private readonly SqlEditorCompletionProvider _completionProvider;
+    private readonly Dictionary<string, Dictionary<string, IReadOnlyList<string>>> _observedJsonPathsByProfile = new(StringComparer.OrdinalIgnoreCase);
+
+    private PostgresLanguageServerClient? _lspClient;
+    private CancellationTokenSource? _lspDebounceCts;
 
     private AppSettings _settings;
     private ProfilesConfig _profilesConfig;
     private ConnectionProfile? _activeProfile;
     private string? _activePasswordOverride;
+    private readonly Dictionary<string, string> _sessionPasswords = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyDictionary<(string TableA, string TableB), int>? _recentJoinPairs;
     private SchemaSnapshot _currentSnapshot = SchemaSnapshot.Empty;
 
@@ -84,8 +91,7 @@ public sealed class MainWindow : Window
         _historyStore = new HistoryStore(configDirectory);
         _workspaceStore = new WorkspaceStore(configDirectory);
         _savedQueryStore = new SavedQueryStore(configDirectory);
-        _pooledExecutor = new PostgresQueryExecutor();
-        _introspector = new PostgresSchemaIntrospector(_pooledExecutor);
+        _providers = new DatabaseProviderRegistry([new PostgresDatabaseProvider(), new SqliteDatabaseProvider()]);
 
         _settings = _settingsStore.Load();
         WorkspaceState savedWorkspace = _workspaceStore.Load();
@@ -101,9 +107,14 @@ public sealed class MainWindow : Window
                 ? _schemaCache.GetOrEmpty(_activeProfile.Name)
                 : SchemaSnapshot.Empty,
             historyPairsProvider: () => _recentJoinPairs,
-            autoTriggerEnabled: () => _settings.AutoTriggerCompletion);
+            autoTriggerEnabled: () => _settings.AutoTriggerCompletion,
+            dialectProvider: () => _activeProfile?.Dialect.ToString().ToLowerInvariant() ?? "postgres",
+            observedJsonPathsProvider: () => _activeProfile is not null &&
+                _observedJsonPathsByProfile.TryGetValue(_activeProfile.Name, out Dictionary<string, IReadOnlyList<string>>? map)
+                ? map
+                : null);
 
-        Title = "mydb — PostgreSQL TUI";
+        Title = "mydb — Multi-Dialect SQL TUI";
         X = 0;
         Y = 0;
         Width = Dim.Fill();
@@ -550,12 +561,19 @@ public sealed class MainWindow : Window
     {
         _tabCounter++;
         string title = string.IsNullOrWhiteSpace(customTitle) ? $"Query {_tabCounter}" : customTitle;
+        string docUri = $"inmemory://mydb/tab-{_tabCounter}.sql";
+        ITabSession? session = _activeProfile is not null
+            ? _providers.CreateTabSession(_activeProfile, _activePasswordOverride)
+            : null;
         QueryTabView tab = new(
             title: title,
+            documentUri: docUri,
             completionProvider: _completionProvider,
-            profile: _activeProfile,
-            passwordOverride: _activePasswordOverride,
+            session: session,
             initialSql: initialSql);
+
+        tab.Editor.KeyUp += (_, _) => OnEditorCaretOrTextActivity(tab, textChanged: false);
+        tab.Editor.TextChanged += (_, _) => OnEditorCaretOrTextActivity(tab, textChanged: true);
 
         _tabs.Add(tab);
         _editorTabs.Add(tab);
@@ -597,21 +615,63 @@ public sealed class MainWindow : Window
         ProfileLoadResult reloaded = _profileStore.Load();
         _profilesConfig = reloaded.Config;
 
-        ProfilePickerOutcome outcome = ProfilePickerDialog.Show(_app, _profileStore, _profilesConfig, _pooledExecutor);
+        ProfilePickerOutcome outcome = ProfilePickerDialog.Show(
+            _app,
+            _profileStore,
+            _profilesConfig,
+            _providers,
+            _sessionPasswords);
         _profilesConfig = outcome.UpdatedConfig;
 
         if (outcome.SelectedProfile is not null)
         {
-            ConnectProfile(outcome.SelectedProfile, promptPasswordIfMissing: true);
+            ConnectProfile(
+                outcome.SelectedProfile,
+                promptPasswordIfMissing: true,
+                explicitPassword: outcome.PasswordOverride);
         }
     }
 
-    private void ConnectProfile(ConnectionProfile profile, bool promptPasswordIfMissing)
+    private void ConnectProfile(
+        ConnectionProfile profile,
+        bool promptPasswordIfMissing,
+        string? explicitPassword = null)
     {
+        IDatabaseProvider provider = _providers.GetProvider(profile);
         string? passwordOverride = null;
-        if (promptPasswordIfMissing && ProfileStore.ResolvePassword(profile) is null)
+        if (!provider.RequiresPassword)
         {
-            passwordOverride = PasswordPromptDialog.Show(_app, profile);
+            passwordOverride = null;
+        }
+        else if (!string.IsNullOrEmpty(explicitPassword))
+        {
+            passwordOverride = explicitPassword;
+            _sessionPasswords[profile.Name] = explicitPassword;
+        }
+        else if (_sessionPasswords.TryGetValue(profile.Name, out string? cachedPassword))
+        {
+            passwordOverride = cachedPassword;
+        }
+        else if (promptPasswordIfMissing &&
+                 ProfileStore.ResolvePassword(profile) is null &&
+                 !PgPassStore.HasEntry(profile))
+        {
+            PasswordPromptOutcome? prompt = PasswordPromptDialog.Show(_app, profile);
+            if (prompt is null)
+            {
+                SetStatus($"Canceled connecting to '{profile.Name}'.");
+                return;
+            }
+
+            passwordOverride = prompt.Password;
+            if (!string.IsNullOrEmpty(passwordOverride))
+            {
+                _sessionPasswords[profile.Name] = passwordOverride;
+                if (prompt.RememberInPgPass)
+                {
+                    TryRememberInPgPass(profile, passwordOverride);
+                }
+            }
         }
 
         _activeProfile = profile;
@@ -619,13 +679,41 @@ public sealed class MainWindow : Window
 
         foreach (QueryTabView tab in _tabs)
         {
-            tab.AttachProfile(profile, passwordOverride);
+            tab.AttachProfile(profile, _providers, passwordOverride);
         }
 
         UpdateHeaderBadge();
         SaveWorkspaceState();
-        SetStatus($"Connected profile '{profile.Name}' ({profile.Host}:{profile.Port}/{profile.Database}). Loading schema...");
+        string endpoint = profile.Dialect == DatabaseDialect.Sqlite
+            ? $"SQLite: {profile.Database}"
+            : $"{profile.Host}:{profile.Port}/{profile.Database}";
+        SetStatus($"Connected profile '{profile.Name}' ({endpoint}). Loading schema...");
         _ = RefreshSchemaAsync();
+
+        if (_settings.EnableLanguageServer && profile.Dialect == DatabaseDialect.Postgres)
+        {
+            _ = EnsureLanguageServerStartedAsync();
+        }
+    }
+
+    private void TryRememberInPgPass(ConnectionProfile profile, string password)
+    {
+        try
+        {
+            PgPassStore.Upsert(profile, password);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            SetStatus($"Connected (could not save to ~/.pgpass: {ex.Message}).");
+        }
+    }
+
+    private static bool IsPasswordAuthError(Exception ex)
+    {
+        string msg = ex.Message;
+        return msg.Contains("No password has been provided", StringComparison.OrdinalIgnoreCase) ||
+               msg.Contains("password authentication failed", StringComparison.OrdinalIgnoreCase) ||
+               msg.Contains("28P01", StringComparison.OrdinalIgnoreCase);
     }
 
     private void UpdateHeaderBadge()
@@ -637,12 +725,13 @@ public sealed class MainWindow : Window
         }
 
         string modeTag = _activeProfile.ReadOnly ? "READ-ONLY" : "RW";
+        string dialectTag = _activeProfile.Dialect == DatabaseDialect.Sqlite ? "SQLite" : "PG";
         string colorTag = !string.IsNullOrWhiteSpace(_activeProfile.BadgeColor)
             ? _activeProfile.BadgeColor.ToUpperInvariant()
             : (_activeProfile.ReadOnly ? "RO" : "DEV");
 
-        _profileBadgeLabel.Text = $" [{_activeProfile.Name} • {modeTag}] ";
-        Title = $"mydb — {_activeProfile.Name} ({_activeProfile.Database}) [{modeTag}]";
+        _profileBadgeLabel.Text = $" [{_activeProfile.Name} • {dialectTag} • {modeTag}] ";
+        Title = $"mydb — {_activeProfile.Name} ({_activeProfile.Database}) [{dialectTag} • {modeTag}]";
 
         bool isAlert = _activeProfile.ReadOnly ||
                        string.Equals(colorTag, "RED", StringComparison.OrdinalIgnoreCase);
@@ -652,7 +741,7 @@ public sealed class MainWindow : Window
         _profileBadgeLabel.SetScheme(new Scheme(new Terminal.Gui.Drawing.Attribute(fg, bg)));
     }
 
-    private async Task RefreshSchemaAsync()
+    private async Task RefreshSchemaAsync(bool allowPasswordRetry = true)
     {
         ConnectionProfile? profile = _activeProfile;
         if (profile is null)
@@ -666,7 +755,7 @@ public sealed class MainWindow : Window
 
         try
         {
-            SchemaSnapshot snapshot = await _introspector
+            SchemaSnapshot snapshot = await _providers
                 .IntrospectAsync(profile, pw)
                 .ConfigureAwait(false);
 
@@ -682,7 +771,35 @@ public sealed class MainWindow : Window
         }
         catch (Exception ex)
         {
-            _app.Invoke(() => SetStatus($"Schema refresh failed: {ex.Message}"));
+            _app.Invoke(() =>
+            {
+                if (allowPasswordRetry &&
+                    ReferenceEquals(_activeProfile, profile) &&
+                    IsPasswordAuthError(ex))
+                {
+                    string subtitle = $"Authentication required for {profile.Username}@{profile.Host}:{profile.Port}/{profile.Database}.";
+                    PasswordPromptOutcome? retry = PasswordPromptDialog.Show(_app, profile, subtitle);
+                    if (retry is not null && !string.IsNullOrEmpty(retry.Password))
+                    {
+                        _activePasswordOverride = retry.Password;
+                        _sessionPasswords[profile.Name] = retry.Password;
+                        if (retry.RememberInPgPass)
+                        {
+                            TryRememberInPgPass(profile, retry.Password);
+                        }
+
+                        foreach (QueryTabView tab in _tabs)
+                        {
+                            tab.AttachProfile(profile, _providers, retry.Password);
+                        }
+
+                        _ = RefreshSchemaAsync(allowPasswordRetry: false);
+                        return;
+                    }
+                }
+
+                SetStatus($"Schema refresh failed: {ex.Message}");
+            });
         }
     }
 
@@ -713,11 +830,11 @@ public sealed class MainWindow : Window
         }
         else
         {
-            SchemaTreeNode? publicNode = roots.FirstOrDefault(r =>
-                string.Equals(r.SchemaName, "public", StringComparison.OrdinalIgnoreCase));
-            if (publicNode is not null)
+            SchemaTreeNode? defaultNode = roots.FirstOrDefault(r =>
+                r.SchemaName is not null && SchemaSnapshot.IsDefaultSchema(r.SchemaName));
+            if (defaultNode is not null)
             {
-                _schemaTree.Expand(publicNode);
+                _schemaTree.Expand(defaultNode);
             }
         }
 
@@ -786,7 +903,7 @@ public sealed class MainWindow : Window
         tab.IsRunning = true;
         tab.LastExecutedSql = sql;
         ConnectionProfile profile = _activeProfile;
-        PostgresTabSession session = tab.Session;
+        ITabSession session = tab.Session;
         QueryExecutionOptions options = new(
             MaxRows: _settings.DefaultMaxRows,
             CommandTimeoutSeconds: _settings.CommandTimeoutSeconds,
@@ -809,6 +926,7 @@ public sealed class MainWindow : Window
                 Ok = true,
             });
             _recentJoinPairs = LoadRecentJoinPairs();
+            ObserveJsonPathsFromResult(profile.Name, result);
 
             _app.Invoke(() =>
             {
@@ -1113,9 +1231,17 @@ public sealed class MainWindow : Window
     private void CancelActiveQuery()
     {
         QueryTabView? tab = ActiveTab;
-        if (tab is { IsRunning: true, Session: not null })
+        if (tab is { IsRunning: true })
         {
-            tab.Session.CancelActiveQuery();
+            try
+            {
+                tab.ActiveExportCts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            tab.Session?.CancelActiveQuery();
             SetStatus("Cancellation requested...");
         }
     }
@@ -1328,10 +1454,88 @@ public sealed class MainWindow : Window
             return;
         }
 
-        (_, string? msg) = ExportResultsDialog.Show(_app, tab.TableSource.Result);
-        if (!string.IsNullOrEmpty(msg))
+        if (tab.IsRunning)
         {
-            SetStatus(msg);
+            SetStatus("A query or export is already running in this tab. Press Ctrl+K to cancel.");
+            return;
+        }
+
+        ExportRequest? request = ExportResultsDialog.Show(_app, tab.TableSource.Result);
+        if (request is not null)
+        {
+            _ = ExportActiveTabAsync(tab, request);
+        }
+    }
+
+    private async Task ExportActiveTabAsync(QueryTabView tab, ExportRequest request)
+    {
+        tab.IsRunning = true;
+        using CancellationTokenSource exportCts = new();
+        tab.ActiveExportCts = exportCts;
+
+        string fileName = Path.GetFileName(request.FilePath);
+        string formatLabel = request.Format.ToString().ToUpperInvariant();
+        bool fetchingFull = request.ExportFullResultSet && tab.TableSource.Result.WasTruncated;
+
+        SetStatus(fetchingFull
+            ? $"Exporting full result set as {formatLabel} to {fileName}... (Ctrl+K to cancel)"
+            : $"Exporting {tab.TableSource.Result.Rows.Count:N0} row(s) as {formatLabel} to {fileName}...");
+
+        try
+        {
+            FullExportOutcome outcome = await FullResultExporter.ExportFromTabSessionAsync(
+                session: tab.Session,
+                currentResult: tab.TableSource.Result,
+                lastExecutedSql: tab.LastExecutedSql,
+                format: request.Format,
+                filePath: request.FilePath,
+                exportFullResultSet: request.ExportFullResultSet,
+                commandTimeoutSeconds: 0,
+                onProgress: rows => _app.Invoke(() =>
+                    SetStatus($"Exporting as {formatLabel} to {fileName}... {rows:N0} row(s) written (Ctrl+K to cancel)")),
+                cancellationToken: exportCts.Token).ConfigureAwait(false);
+
+            _app.Invoke(() =>
+            {
+                tab.IsRunning = false;
+                tab.ActiveExportCts = null;
+                if (ReferenceEquals(ActiveTab, tab))
+                {
+                    SyncActiveTabToResults();
+                }
+
+                string scopeTag = outcome.ExportedFullResultSet ? "full result set" : "loaded rows";
+                string warnSuffix = string.IsNullOrEmpty(outcome.Warning) ? string.Empty : $" — {outcome.Warning}";
+                SetStatus($"Exported {outcome.RowsExported:N0} row(s) ({scopeTag}) as {formatLabel} to {outcome.FilePath} ({outcome.ElapsedMs} ms){warnSuffix}");
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            _app.Invoke(() =>
+            {
+                tab.IsRunning = false;
+                tab.ActiveExportCts = null;
+                if (ReferenceEquals(ActiveTab, tab))
+                {
+                    SyncActiveTabToResults();
+                }
+
+                SetStatus("Export canceled.");
+            });
+        }
+        catch (Exception ex)
+        {
+            _app.Invoke(() =>
+            {
+                tab.IsRunning = false;
+                tab.ActiveExportCts = null;
+                if (ReferenceEquals(ActiveTab, tab))
+                {
+                    SyncActiveTabToResults();
+                }
+
+                SetStatus($"Export failed: {ex.Message}");
+            });
         }
     }
 
@@ -1391,6 +1595,136 @@ public sealed class MainWindow : Window
             : null;
     }
 
+    private void OnEditorCaretOrTextActivity(QueryTabView tab, bool textChanged)
+    {
+        if (!ReferenceEquals(ActiveTab, tab))
+        {
+            return;
+        }
+
+        FunctionSignatureHelp? sig = _completionProvider.GetSignatureHelp(tab.Editor.Document, tab.Editor.CaretOffset);
+        if (sig is not null)
+        {
+            SetStatus($"ƒ {sig.FormatActiveSignature()}");
+        }
+
+        if (textChanged && _lspClient is { IsRunning: true } lsp && _activeProfile?.Dialect == DatabaseDialect.Postgres)
+        {
+            string sql = tab.Editor.Text ?? string.Empty;
+            string uri = tab.DocumentUri;
+            _lspDebounceCts?.Cancel();
+            _lspDebounceCts?.Dispose();
+            CancellationTokenSource cts = new();
+            _lspDebounceCts = cts;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(350, cts.Token).ConfigureAwait(false);
+                    await lsp.DidOpenOrChangeAsync(uri, sql, cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (IOException)
+                {
+                }
+            });
+        }
+    }
+
+    private async Task EnsureLanguageServerStartedAsync()
+    {
+        if (_lspClient is { IsRunning: true })
+        {
+            return;
+        }
+
+        PostgresLanguageServerClient? started = await PostgresLanguageServerClient
+            .TryStartAsync(_settings.LanguageServerCommand)
+            .ConfigureAwait(false);
+
+        if (started is null)
+        {
+            return;
+        }
+
+        started.DiagnosticsReceived += (uri, diags) =>
+        {
+            _app.Invoke(() =>
+            {
+                if (ActiveTab?.DocumentUri != uri)
+                {
+                    return;
+                }
+
+                if (diags.Count > 0)
+                {
+                    SetStatus($"⚠ LSP ({diags.Count}): {diags[0].FormatSummary()}");
+                }
+            });
+        };
+
+        _lspClient = started;
+    }
+
+    private void ObserveJsonPathsFromResult(string profileName, QueryResult result)
+    {
+        if (result.Rows.Count == 0 || result.Columns.Count == 0)
+        {
+            return;
+        }
+
+        for (int c = 0; c < result.Columns.Count; c++)
+        {
+            ColumnMetadata col = result.Columns[c];
+            if (!col.IsJson)
+            {
+                continue;
+            }
+
+            List<string?> samples = [];
+            int limit = Math.Min(result.Rows.Count, 20);
+            for (int r = 0; r < limit; r++)
+            {
+                if (c < result.Rows[r].Length && !string.IsNullOrWhiteSpace(result.Rows[r][c]))
+                {
+                    samples.Add(result.Rows[r][c]);
+                }
+            }
+
+            IReadOnlyList<string> paths = JsonPathExtractor.ExtractPaths(samples);
+            if (paths.Count == 0)
+            {
+                continue;
+            }
+
+            if (!_observedJsonPathsByProfile.TryGetValue(profileName, out Dictionary<string, IReadOnlyList<string>>? map))
+            {
+                map = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+                _observedJsonPathsByProfile[profileName] = map;
+            }
+
+            if (map.TryGetValue(col.Name, out IReadOnlyList<string>? existing))
+            {
+                HashSet<string> merged = new(existing, StringComparer.Ordinal);
+                foreach (string p in paths)
+                {
+                    merged.Add(p);
+                }
+
+                List<string> ordered = [.. merged];
+                ordered.Sort(StringComparer.OrdinalIgnoreCase);
+                map[col.Name] = ordered;
+            }
+            else
+            {
+                map[col.Name] = paths;
+            }
+        }
+    }
+
     private void SetStatus(string text)
     {
         _statusInfoLabel.Text = text;
@@ -1410,7 +1744,10 @@ public sealed class MainWindow : Window
             SaveWorkspaceState();
 
             List<QueryTabView> tabsCopy = [.. _tabs];
-            PostgresQueryExecutor executor = _pooledExecutor;
+            DatabaseProviderRegistry providers = _providers;
+            PostgresLanguageServerClient? lsp = _lspClient;
+            _lspDebounceCts?.Cancel();
+            _lspDebounceCts?.Dispose();
             _ = Task.Run(async () =>
             {
                 foreach (QueryTabView tab in tabsCopy)
@@ -1418,7 +1755,12 @@ public sealed class MainWindow : Window
                     await tab.DisposeAsync().ConfigureAwait(false);
                 }
 
-                await executor.DisposeAsync().ConfigureAwait(false);
+                if (lsp is not null)
+                {
+                    await lsp.DisposeAsync().ConfigureAwait(false);
+                }
+
+                await providers.DisposeAsync().ConfigureAwait(false);
             });
         }
 

@@ -23,7 +23,7 @@ public static class DdlSummaryFormatter
             _ => "TABLE",
         };
 
-        sb.AppendLine(CultureInfo.InvariantCulture, $"-- {relationKeyword} {table.FullName} (DDL summary from pg_catalog)");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"-- {relationKeyword} {table.FullName} (DDL summary from schema metadata)");
         sb.AppendLine(CultureInfo.InvariantCulture, $"CREATE {relationKeyword} {table.FullName} (");
 
         List<string> definitions = [];
@@ -106,7 +106,7 @@ public static class DdlSummaryFormatter
     {
         ArgumentNullException.ThrowIfNull(table);
 
-        string refName = table.Schema.Equals("public", StringComparison.OrdinalIgnoreCase)
+        string refName = SchemaSnapshot.IsDefaultSchema(table.Schema)
             ? table.Name
             : table.FullName;
 

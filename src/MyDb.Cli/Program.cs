@@ -2,14 +2,17 @@ using System.CommandLine;
 using System.Globalization;
 using System.Text.Json;
 using MyDb.Completion;
+using MyDb.Completion.Lsp;
 using MyDb.Core.Config;
 using MyDb.Core.Export;
 using MyDb.Core.History;
 using MyDb.Core.Models;
+using MyDb.Core.Providers;
 using MyDb.Core.Safety;
 using MyDb.Core.Serialization;
 using MyDb.Postgres;
 using MyDb.Schema;
+using MyDb.Sqlite;
 
 namespace MyDb.Cli;
 
@@ -19,6 +22,9 @@ public static class Program
     public const int ExitError = 1;
     public const int ExitUsage = 2;
     public const int ExitWriteBlocked = 3;
+
+    public static DatabaseProviderRegistry CreateProviderRegistry()
+        => new([new PostgresDatabaseProvider(), new SqliteDatabaseProvider()]);
 
     public static async Task<int> Main(string[] args)
     {
@@ -34,7 +40,7 @@ public static class Program
             Recursive = true,
         };
 
-        RootCommand root = new("mydb-cli — Headless PostgreSQL CLI sharing profiles with mydb TUI");
+        RootCommand root = new("mydb-cli — Headless multi-dialect SQL CLI (PostgreSQL & SQLite) sharing profiles with mydb TUI");
         root.Options.Add(configDirOption);
 
         root.Subcommands.Add(BuildProfilesCommand(configDirOption));
@@ -42,6 +48,7 @@ public static class Program
         root.Subcommands.Add(BuildExplainCommand(configDirOption));
         root.Subcommands.Add(BuildSchemaCommand(configDirOption));
         root.Subcommands.Add(BuildCompleteCommand(configDirOption));
+        root.Subcommands.Add(BuildLintCommand(configDirOption));
         root.Subcommands.Add(BuildHistoryCommand(configDirOption));
 
         return root;
@@ -89,6 +96,7 @@ public static class Program
                 [
                     new ColumnMetadata("name", "text"),
                     new ColumnMetadata("default", "text"),
+                    new ColumnMetadata("dialect", "text"),
                     new ColumnMetadata("host", "text"),
                     new ColumnMetadata("port", "int4", IsNumeric: true),
                     new ColumnMetadata("database", "text"),
@@ -100,12 +108,13 @@ public static class Program
                 {
                     p.Name,
                     p.Name.Equals(loaded.Config.DefaultProfile, StringComparison.OrdinalIgnoreCase) ? "*" : "",
-                    p.Host,
-                    p.Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    p.Dialect.ToString(),
+                    p.Dialect == DatabaseDialect.Sqlite ? "-" : p.Host,
+                    p.Dialect == DatabaseDialect.Sqlite ? "-" : p.Port.ToString(CultureInfo.InvariantCulture),
                     p.Database,
-                    p.Username,
+                    p.Dialect == DatabaseDialect.Sqlite ? "-" : p.Username,
                     p.ReadOnly ? "true" : "false",
-                    p.SslMode ?? "Prefer",
+                    p.Dialect == DatabaseDialect.Sqlite ? "-" : (p.SslMode ?? "Prefer"),
                 }).ToList(),
             };
 
@@ -161,18 +170,23 @@ public static class Program
 
         Option<string> formatOpt = new("--format", "-f")
         {
-            Description = "Output format: table, json, jsonl, csv, markdown.",
+            Description = "Output format: table, json, jsonl, csv, markdown, xlsx.",
             DefaultValueFactory = _ => "table",
         };
 
         Option<string?> outOpt = new("--out", "-o")
         {
-            Description = "Write formatted output to file instead of stdout.",
+            Description = "Export full result set to file (supports csv, xlsx, json, jsonl, markdown, table).",
         };
 
         Option<int?> maxRowsOpt = new("--max-rows")
         {
-            Description = "Maximum number of rows to fetch.",
+            Description = "Maximum number of rows to fetch (0 = unlimited; default 500 for stdout, unlimited with --out).",
+        };
+
+        Option<bool> allOpt = new("--all")
+        {
+            Description = "Fetch all rows without applying the default 500-row cap.",
         };
 
         Option<int?> timeoutOpt = new("--timeout")
@@ -185,12 +199,13 @@ public static class Program
             Description = "Allow write or DDL statements on non-read-only profiles.",
         };
 
-        Command queryCmd = new("query", "Execute SQL against a PostgreSQL profile");
+        Command queryCmd = new("query", "Execute SQL against a configured database profile");
         queryCmd.Arguments.Add(sqlArg);
         queryCmd.Options.Add(profileOpt);
         queryCmd.Options.Add(formatOpt);
         queryCmd.Options.Add(outOpt);
         queryCmd.Options.Add(maxRowsOpt);
+        queryCmd.Options.Add(allOpt);
         queryCmd.Options.Add(timeoutOpt);
         queryCmd.Options.Add(allowWriteOpt);
 
@@ -215,10 +230,24 @@ public static class Program
                 return ExitUsage;
             }
 
+            string? outPath = parseResult.GetValue(outOpt);
             string formatStr = parseResult.GetValue(formatOpt) ?? "table";
-            if (!Enum.TryParse<OutputFormat>(formatStr, ignoreCase: true, out OutputFormat format))
+            bool formatWasImplicit = parseResult.GetResult(formatOpt)?.Implicit ?? true;
+            OutputFormat format;
+
+            if (formatWasImplicit && !string.IsNullOrWhiteSpace(outPath) && TryInferFormatFromPath(outPath, out OutputFormat inferred))
             {
-                Console.Error.WriteLine($"Error: Unknown format '{formatStr}'. Use table, json, jsonl, csv, or markdown.");
+                format = inferred;
+            }
+            else if (!Enum.TryParse<OutputFormat>(formatStr, ignoreCase: true, out format))
+            {
+                Console.Error.WriteLine($"Error: Unknown format '{formatStr}'. Use table, json, jsonl, csv, markdown, or xlsx.");
+                return ExitUsage;
+            }
+
+            if (format == OutputFormat.Xlsx && string.IsNullOrWhiteSpace(outPath))
+            {
+                Console.Error.WriteLine("Error: XLSX is a binary format and requires --out <path.xlsx>.");
                 return ExitUsage;
             }
 
@@ -265,12 +294,17 @@ public static class Program
 
             SettingsStore settingsStore = new(configDir);
             AppSettings settings = settingsStore.Load();
-            int maxRows = parseResult.GetValue(maxRowsOpt) ?? settings.DefaultMaxRows;
-            int timeout = parseResult.GetValue(timeoutOpt) ?? settings.CommandTimeoutSeconds;
-            string? outPath = parseResult.GetValue(outOpt);
+            int? explicitMaxRows = parseResult.GetValue(maxRowsOpt);
+            bool fetchAll = parseResult.GetValue(allOpt);
+            bool isFileExport = !string.IsNullOrWhiteSpace(outPath);
+
+            // Exporting to a file (--out) or passing --all streams the entire database result set
+            // unless the user explicitly constrains --max-rows.
+            int maxRows = explicitMaxRows ?? (fetchAll || isFileExport ? 0 : settings.DefaultMaxRows);
+            int timeout = parseResult.GetValue(timeoutOpt) ?? (isFileExport ? 0 : settings.CommandTimeoutSeconds);
 
             HistoryStore historyStore = new(configDir);
-            await using PostgresQueryExecutor executor = new();
+            await using DatabaseProviderRegistry providers = CreateProviderRegistry();
 
             try
             {
@@ -279,7 +313,48 @@ public static class Program
                     CommandTimeoutSeconds: timeout,
                     ReadOnly: profile.ReadOnly || !allowWrite);
 
-                QueryResult result = await executor.ExecuteAsync(profile, sql, options, cancellationToken: ct).ConfigureAwait(false);
+                if (isFileExport)
+                {
+                    ResultStreamWriter? streamWriter = null;
+                    try
+                    {
+                        StreamedQuerySummary summary = await providers.ExecuteStreamingAsync(
+                            profile,
+                            sql,
+                            options,
+                            onColumns: cols => streamWriter = ResultStreamWriter.CreateFile(outPath!, format, cols),
+                            onRow: row => streamWriter?.WriteRow(row),
+                            cancellationToken: ct).ConfigureAwait(false);
+
+                        streamWriter ??= ResultStreamWriter.CreateFile(outPath!, format, summary.Columns);
+                        streamWriter.Complete();
+                        streamWriter.Dispose();
+                        streamWriter = null;
+
+                        historyStore.Append(new QueryHistoryEntry
+                        {
+                            Timestamp = DateTimeOffset.UtcNow,
+                            Profile = profile.Name,
+                            Database = profile.Database,
+                            Sql = sql.Trim(),
+                            ElapsedMs = summary.ElapsedMs,
+                            Rows = (int)Math.Min(summary.RowCount, int.MaxValue),
+                            Ok = true,
+                        });
+
+                        string limitNote = maxRows > 0 && summary.RowCount >= maxRows ? $" (capped at {maxRows} rows)" : string.Empty;
+                        Console.Error.WriteLine($"{summary.RowCount} row(s) exported as {format} to {outPath} in {summary.ElapsedMs} ms{limitNote}");
+                        return ExitOk;
+                    }
+                    catch
+                    {
+                        streamWriter?.Dispose();
+                        TryDeleteFile(outPath!);
+                        throw;
+                    }
+                }
+
+                QueryResult result = await providers.ExecuteAsync(profile, sql, options, cancellationToken: ct).ConfigureAwait(false);
 
                 historyStore.Append(new QueryHistoryEntry
                 {
@@ -292,17 +367,9 @@ public static class Program
                     Ok = true,
                 });
 
-                if (!string.IsNullOrWhiteSpace(outPath))
-                {
-                    await using StreamWriter fw = new(outPath, append: false);
-                    ResultExporter.Write(result, format, fw);
-                }
-                else
-                {
-                    ResultExporter.Write(result, format, Console.Out);
-                }
+                ResultExporter.Write(result, format, Console.Out);
 
-                string truncNote = result.WasTruncated ? $" (truncated at {maxRows} rows)" : string.Empty;
+                string truncNote = result.WasTruncated ? $" (truncated at {maxRows} rows; use --all or --out to fetch all)" : string.Empty;
                 Console.Error.WriteLine($"{result.Rows.Count} row(s) in {result.ElapsedMs} ms{truncNote}");
                 return ExitOk;
             }
@@ -342,7 +409,7 @@ public static class Program
         };
 
         Option<string?> profileOpt = new("--profile", "-p") { Description = "Connection profile name." };
-        Option<bool> analyzeOpt = new("--analyze", "-a") { Description = "Run EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) to capture live timings." };
+        Option<bool> analyzeOpt = new("--analyze", "-a") { Description = "Run EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on PostgreSQL to capture live timings." };
         Option<bool> allowWriteOpt = new("--allow-write") { Description = "Allow EXPLAIN ANALYZE on write statements on non-read-only profiles." };
         Option<string> formatOpt = new("--format", "-f")
         {
@@ -351,7 +418,7 @@ public static class Program
         };
         Option<int?> timeoutOpt = new("--timeout") { Description = "Command timeout in seconds." };
 
-        Command explainCmd = new("explain", "Run PostgreSQL EXPLAIN (FORMAT JSON) and render a cost/timing tree");
+        Command explainCmd = new("explain", "Run EXPLAIN (PostgreSQL JSON / SQLite QUERY PLAN) and render a plan tree");
         explainCmd.Arguments.Add(sqlArg);
         explainCmd.Options.Add(profileOpt);
         explainCmd.Options.Add(analyzeOpt);
@@ -427,10 +494,10 @@ public static class Program
             int timeout = parseResult.GetValue(timeoutOpt) ?? settings.CommandTimeoutSeconds;
             string format = parseResult.GetValue(formatOpt) ?? "tree";
 
-            await using PostgresQueryExecutor executor = new();
+            await using DatabaseProviderRegistry providers = CreateProviderRegistry();
             try
             {
-                MyDb.Core.Explain.ExplainPlanResult plan = await executor.ExplainAsync(
+                MyDb.Core.Explain.ExplainPlanResult plan = await providers.ExplainAsync(
                     profile,
                     sql,
                     analyze: analyze,
@@ -469,7 +536,7 @@ public static class Program
             DefaultValueFactory = _ => "table",
         };
 
-        Command schemaCmd = new("schema", "Inspect PostgreSQL schema metadata (tables, views, columns, FKs, indexes)");
+        Command schemaCmd = new("schema", "Inspect database schema metadata (tables, views, columns, FKs, indexes)");
         schemaCmd.Options.Add(profileOpt);
         schemaCmd.Options.Add(schemaOpt);
         schemaCmd.Options.Add(tableOpt);
@@ -503,12 +570,11 @@ public static class Program
                 return ExitUsage;
             }
 
-            await using PostgresQueryExecutor executor = new();
-            PostgresSchemaIntrospector introspector = new(executor);
+            await using DatabaseProviderRegistry providers = CreateProviderRegistry();
 
             try
             {
-                SchemaSnapshot snapshot = await introspector.IntrospectAsync(profile, cancellationToken: ct).ConfigureAwait(false);
+                SchemaSnapshot snapshot = await providers.IntrospectAsync(profile, cancellationToken: ct).ConfigureAwait(false);
 
                 if (!string.IsNullOrWhiteSpace(filterTable))
                 {
@@ -627,14 +693,19 @@ public static class Program
             Description = "Output format: table or json.",
             DefaultValueFactory = _ => "table",
         };
+        Option<bool> signatureOpt = new("--signature")
+        {
+            Description = "Output function signature help at cursor instead of completion items.",
+        };
 
-        Command completeCmd = new("complete", "Run the FK-aware SQL completion engine headlessly at a cursor offset");
+        Command completeCmd = new("complete", "Run the FK/subquery/JSONB-aware SQL completion engine headlessly at a cursor offset");
         completeCmd.Options.Add(profileOpt);
         completeCmd.Options.Add(schemaFileOpt);
         completeCmd.Options.Add(sqlOpt);
         completeCmd.Options.Add(cursorOpt);
         completeCmd.Options.Add(limitOpt);
         completeCmd.Options.Add(formatOpt);
+        completeCmd.Options.Add(signatureOpt);
 
         completeCmd.SetAction(async (parseResult, ct) =>
         {
@@ -645,8 +716,10 @@ public static class Program
             int cursor = parseResult.GetValue(cursorOpt) ?? sql.Length;
             int limit = parseResult.GetValue(limitOpt);
             string format = parseResult.GetValue(formatOpt) ?? "table";
+            bool signatureMode = parseResult.GetValue(signatureOpt);
 
             SchemaSnapshot snapshot;
+            string? dialect = null;
             if (!string.IsNullOrWhiteSpace(schemaFile))
             {
                 if (!File.Exists(schemaFile))
@@ -680,9 +753,31 @@ public static class Program
                     return ExitUsage;
                 }
 
-                await using PostgresQueryExecutor executor = new();
-                PostgresSchemaIntrospector introspector = new(executor);
-                snapshot = await introspector.IntrospectAsync(profile, cancellationToken: ct).ConfigureAwait(false);
+                dialect = profile.Dialect.ToString().ToLowerInvariant();
+                await using DatabaseProviderRegistry providers = CreateProviderRegistry();
+                snapshot = await providers.IntrospectAsync(profile, cancellationToken: ct).ConfigureAwait(false);
+            }
+
+            if (signatureMode)
+            {
+                FunctionSignatureHelp? sig = SqlCompletionEngine.GetSignatureHelp(
+                    sql, cursor, snapshot, new CompletionOptions { Dialect = dialect });
+                if (sig is null)
+                {
+                    Console.Error.WriteLine("No active function signature at cursor.");
+                    return ExitOk;
+                }
+
+                if (format.Equals("json", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.Out.WriteLine(JsonSerializer.Serialize(sig, CompletionJsonContext.Default.FunctionSignatureHelp));
+                }
+                else
+                {
+                    Console.Out.WriteLine(sig.FormatActiveSignature());
+                }
+
+                return ExitOk;
             }
 
             HistoryStore historyStore = new(configDir);
@@ -694,7 +789,7 @@ public static class Program
                 sql,
                 cursor,
                 snapshot,
-                new CompletionOptions { MaxItems = limit, RecentJoinPairs = joinPairs });
+                new CompletionOptions { MaxItems = limit, RecentJoinPairs = joinPairs, Dialect = dialect });
 
             if (format.Equals("json", StringComparison.OrdinalIgnoreCase))
             {
@@ -725,6 +820,103 @@ public static class Program
         });
 
         return completeCmd;
+    }
+
+    private static Command BuildLintCommand(Option<string?> configDirOption)
+    {
+        Argument<string?> sqlArg = new("sql")
+        {
+            Description = "SQL query to lint via postgres-language-server (reads from stdin if omitted).",
+            Arity = ArgumentArity.ZeroOrOne,
+        };
+
+        Option<string?> lspCmdOpt = new("--lsp-cmd")
+        {
+            Description = "Explicit path/command for postgres-language-server (overrides settings.json and PATH).",
+        };
+
+        Option<string> formatOpt = new("--format", "-f")
+        {
+            Description = "Output format: table or json.",
+            DefaultValueFactory = _ => "table",
+        };
+
+        Command lintCmd = new("lint", "Lint PostgreSQL SQL using the optional postgres-language-server JSON-RPC bridge");
+        lintCmd.Arguments.Add(sqlArg);
+        lintCmd.Options.Add(lspCmdOpt);
+        lintCmd.Options.Add(formatOpt);
+
+        lintCmd.SetAction(async (parseResult, ct) =>
+        {
+            string? configDir = parseResult.GetValue(configDirOption);
+            string? sql = parseResult.GetValue(sqlArg);
+            if (string.IsNullOrWhiteSpace(sql))
+            {
+                if (!Console.IsInputRedirected)
+                {
+                    Console.Error.WriteLine("Error: Provide SQL as an argument or pipe it via stdin.");
+                    return ExitUsage;
+                }
+
+                sql = await Console.In.ReadToEndAsync(ct).ConfigureAwait(false);
+            }
+
+            SettingsStore settingsStore = new(configDir);
+            AppSettings settings = settingsStore.Load();
+            string? cmd = parseResult.GetValue(lspCmdOpt) ?? settings.LanguageServerCommand;
+            string format = parseResult.GetValue(formatOpt) ?? "table";
+
+            await using PostgresLanguageServerClient? client = await PostgresLanguageServerClient
+                .TryStartAsync(cmd, cancellationToken: ct)
+                .ConfigureAwait(false);
+
+            if (client is null)
+            {
+                Console.Error.WriteLine("Error: postgres-language-server not found. Install it or pass --lsp-cmd / set MYDB_PGLS_PATH.");
+                return ExitError;
+            }
+
+            IReadOnlyList<SqlDiagnostic> diags = await client
+                .RequestDiagnosticsAsync("inmemory://mydb/lint.sql", sql ?? string.Empty, TimeSpan.FromSeconds(5), ct)
+                .ConfigureAwait(false);
+
+            if (format.Equals("json", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Out.WriteLine(JsonSerializer.Serialize(diags, SqlDiagnosticJsonContext.Default.IReadOnlyListSqlDiagnostic));
+                return diags.Any(static d => d.Severity == SqlDiagnosticSeverity.Error) ? ExitError : ExitOk;
+            }
+
+            if (diags.Count == 0)
+            {
+                Console.Out.WriteLine("OK: 0 diagnostics.");
+                return ExitOk;
+            }
+
+            QueryResult table = new()
+            {
+                Columns =
+                [
+                    new ColumnMetadata("severity", "text"),
+                    new ColumnMetadata("line", "int4", IsNumeric: true),
+                    new ColumnMetadata("col", "int4", IsNumeric: true),
+                    new ColumnMetadata("code", "text"),
+                    new ColumnMetadata("message", "text"),
+                ],
+                Rows = diags.Select(d => new string?[]
+                {
+                    d.Severity.ToString(),
+                    (d.Line + 1).ToString(CultureInfo.InvariantCulture),
+                    (d.Character + 1).ToString(CultureInfo.InvariantCulture),
+                    d.Code ?? "",
+                    d.Message,
+                }).ToList(),
+            };
+
+            ResultExporter.Write(table, OutputFormat.Table, Console.Out);
+            return diags.Any(static d => d.Severity == SqlDiagnosticSeverity.Error) ? ExitError : ExitOk;
+        });
+
+        return lintCmd;
     }
 
     private static Command BuildHistoryCommand(Option<string?> configDirOption)
@@ -788,11 +980,11 @@ public static class Program
                 ],
                 Rows = entries.Select(e => new string?[]
                 {
-                    e.Timestamp.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
+                    e.Timestamp.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
                     e.Profile,
                     e.Ok ? "ok" : "err",
-                    e.Rows.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    e.ElapsedMs.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    e.Rows.ToString(CultureInfo.InvariantCulture),
+                    e.ElapsedMs.ToString(CultureInfo.InvariantCulture),
                     e.Sql,
                 }).ToList(),
             };
@@ -804,11 +996,65 @@ public static class Program
         return historyCmd;
     }
 
+    private static bool TryInferFormatFromPath(string path, out OutputFormat format)
+    {
+        string ext = Path.GetExtension(path);
+        if (ext.Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
+        {
+            format = OutputFormat.Xlsx;
+            return true;
+        }
+
+        if (ext.Equals(".csv", StringComparison.OrdinalIgnoreCase))
+        {
+            format = OutputFormat.Csv;
+            return true;
+        }
+
+        if (ext.Equals(".jsonl", StringComparison.OrdinalIgnoreCase))
+        {
+            format = OutputFormat.Jsonl;
+            return true;
+        }
+
+        if (ext.Equals(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            format = OutputFormat.Json;
+            return true;
+        }
+
+        if (ext.Equals(".md", StringComparison.OrdinalIgnoreCase))
+        {
+            format = OutputFormat.Markdown;
+            return true;
+        }
+
+        format = OutputFormat.Table;
+        return false;
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
     private static void EmitWarnings(IReadOnlyList<string> warnings)
     {
-        foreach (string w in warnings)
+        foreach (string warning in warnings)
         {
-            Console.Error.WriteLine($"Warning: {w}");
+            Console.Error.WriteLine($"Warning: {warning}");
         }
     }
 }

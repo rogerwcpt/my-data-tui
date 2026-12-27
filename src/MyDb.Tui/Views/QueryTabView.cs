@@ -1,6 +1,6 @@
 using MyDb.Completion;
 using MyDb.Core.Models;
-using MyDb.Postgres;
+using MyDb.Core.Providers;
 using MyDb.Tui.State;
 using Terminal.Gui.ViewBase;
 using CodeEditor = Terminal.Gui.Editor.Editor;
@@ -8,19 +8,20 @@ using CodeEditor = Terminal.Gui.Editor.Editor;
 namespace MyDb.Tui.Views;
 
 /// <summary>
-/// Single SQL query tab bundling a Terminal.Gui.Editor instance with its dedicated PostgresTabSession
-/// and latest ResultTableSource.
+/// Single SQL query tab bundling a Terminal.Gui.Editor instance with its dedicated ITabSession
+/// (PostgreSQL or SQLite) and latest ResultTableSource.
 /// </summary>
 public sealed class QueryTabView : View, IAsyncDisposable
 {
     public QueryTabView(
         string title,
+        string documentUri,
         SqlEditorCompletionProvider completionProvider,
-        ConnectionProfile? profile = null,
-        string? passwordOverride = null,
+        ITabSession? session = null,
         string? initialSql = null)
     {
         Title = title;
+        DocumentUri = documentUri;
         Width = Dim.Fill();
         Height = Dim.Fill();
         CanFocus = true;
@@ -42,29 +43,32 @@ public sealed class QueryTabView : View, IAsyncDisposable
         }
 
         Add(Editor);
-
-        if (profile is not null)
-        {
-            AttachProfile(profile, passwordOverride);
-        }
+        Session = session;
     }
 
+    public string DocumentUri { get; }
     public CodeEditor Editor { get; }
-    public PostgresTabSession? Session { get; private set; }
+    public ITabSession? Session { get; private set; }
     public ResultTableSource TableSource { get; set; } = ResultTableSource.Empty;
     public bool IsRunning { get; set; }
+    public CancellationTokenSource? ActiveExportCts { get; set; }
     public string StatusSummary { get; set; } = "Ready";
     public string? LastExecutedSql { get; set; }
 
-    public void AttachProfile(ConnectionProfile profile, string? passwordOverride = null)
+    public void AttachProfile(
+        ConnectionProfile profile,
+        DatabaseProviderRegistry providers,
+        string? passwordOverride = null)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        if (Session is PostgresTabSession oldSession)
+        ArgumentNullException.ThrowIfNull(providers);
+
+        if (Session is ITabSession oldSession)
         {
             _ = Task.Run(async () => await oldSession.DisposeAsync().ConfigureAwait(false));
         }
 
-        Session = new PostgresTabSession(profile, passwordOverride);
+        Session = providers.CreateTabSession(profile, passwordOverride);
     }
 
     public string? GetExecutableSql()

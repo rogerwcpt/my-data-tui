@@ -20,9 +20,16 @@ public enum SqlClause
     Returning,
 }
 
+public sealed record InferredColumn(
+    string Name,
+    string? DataType = null,
+    TableInfo? SourceTable = null,
+    string? SourceColumn = null);
+
 public sealed record CteDefinition(
     string Name,
-    IReadOnlyList<string> Columns);
+    IReadOnlyList<string> Columns,
+    IReadOnlyList<InferredColumn>? InferredColumns = null);
 
 public sealed record TableReference(
     string? Schema,
@@ -31,10 +38,24 @@ public sealed record TableReference(
     int TokenIndex,
     bool IsJoinTarget,
     TableInfo? ResolvedTable,
-    CteDefinition? ResolvedCte)
+    CteDefinition? ResolvedCte,
+    IReadOnlyList<InferredColumn>? DerivedColumns = null,
+    bool IsOuterScope = false)
 {
     public string EffectiveQualifier => !string.IsNullOrWhiteSpace(Alias) ? Alias : TableName;
+
+    public bool HasResolvedColumns =>
+        ResolvedTable is not null ||
+        ResolvedCte is not null ||
+        (DerivedColumns is not null && DerivedColumns.Count > 0);
 }
+
+public sealed record JsonPathCompletionContext(
+    string? TableQualifier,
+    string ColumnName,
+    IReadOnlyList<string> ParentPath,
+    bool IsPathArraySyntax,
+    bool InsideQuotes);
 
 public sealed record SqlCompletionContext(
     SqlClause Clause,
@@ -47,10 +68,12 @@ public sealed record SqlCompletionContext(
     IReadOnlyList<TableReference> TablesInScope,
     TableReference? PendingJoinTable,
     string? OnLeftQualifier,
-    string? OnLeftColumn);
+    string? OnLeftColumn,
+    JsonPathCompletionContext? JsonContext = null);
 
 /// <summary>
-/// Error-tolerant SQL clause detector and scope collector for CTEs, tables, aliases, and JOIN/ON state.
+/// Error-tolerant SQL clause detector and scope collector for CTEs, derived tables,
+/// correlated subqueries, JSON/JSONB path operators, aliases, and JOIN/ON state.
 /// </summary>
 public static class SqlScopeAnalyzer
 {
@@ -94,26 +117,75 @@ public static class SqlScopeAnalyzer
         }
 
         IReadOnlyList<SqlToken> allTokensWithTrivia = SqlLexer.Tokenize(stmtSql, includeTrivia: true);
+        List<SqlToken> tokens = allTokensWithTrivia.Where(static t => !t.IsTrivia).ToList();
 
-        // Check if cursor sits strictly inside a string literal, dollar-quoted string, or comment.
+        // Check if cursor sits inside a string literal, dollar-quoted string, or comment.
+        SqlToken? containingStringToken = null;
+        int containingStringNonTriviaIdx = -1;
         foreach (SqlToken tok in allTokensWithTrivia)
         {
             if (tok.Kind is SqlTokenKind.StringLiteral or SqlTokenKind.DollarQuotedString or SqlTokenKind.Comment)
             {
-                if (relCursor > tok.Start && relCursor < tok.End)
+                bool inside = (relCursor > tok.Start && relCursor < tok.End) ||
+                              (relCursor == tok.End && IsUnclosedLiteralOrComment(tok));
+                if (!inside)
                 {
-                    return EmptyContext(clampedCursor, insideLiteralOrComment: true);
+                    continue;
                 }
 
-                // Unclosed string/comment extending to end of statement.
-                if (relCursor == tok.End && IsUnclosedLiteralOrComment(tok))
+                if (tok.Kind == SqlTokenKind.StringLiteral)
                 {
-                    return EmptyContext(clampedCursor, insideLiteralOrComment: true);
+                    containingStringToken = tok;
+                    containingStringNonTriviaIdx = tokens.FindIndex(t => t.Start == tok.Start && t.Length == tok.Length);
+                    break;
                 }
+
+                return EmptyContext(clampedCursor, insideLiteralOrComment: true);
             }
         }
 
-        List<SqlToken> tokens = allTokensWithTrivia.Where(static t => !t.IsTrivia).ToList();
+        // Collect CTEs across the whole statement.
+        List<CteDefinition> ctes = ExtractCtes(tokens, snapshot);
+        Dictionary<string, CteDefinition> cteMap = new(StringComparer.OrdinalIgnoreCase);
+        foreach (CteDefinition cte in ctes)
+        {
+            cteMap[cte.Name] = cte;
+        }
+
+        // If cursor is inside a string literal, check whether it is a JSON/JSONB path literal (-> / ->> / #> / #>> or json_extract).
+        if (containingStringToken is SqlToken strTok && containingStringNonTriviaIdx >= 0)
+        {
+            if (TryAnalyzeJsonStringContext(
+                tokens,
+                containingStringNonTriviaIdx,
+                strTok,
+                relCursor,
+                stmtBaseOffset,
+                out JsonPathCompletionContext? jsonCtx,
+                out string jsonPrefix,
+                out int jsonReplaceStart,
+                out int jsonReplaceLen))
+            {
+                List<TableReference> jsonScopeTables = ExtractScopedTableReferences(
+                    tokens, snapshot, cteMap, containingStringNonTriviaIdx, prefixTokenIdx: -1);
+
+                return new SqlCompletionContext(
+                    Clause: DetectActiveClauseInEnclosingScope(tokens, containingStringNonTriviaIdx),
+                    Prefix: jsonPrefix,
+                    ReplaceStart: jsonReplaceStart,
+                    ReplaceLength: jsonReplaceLen,
+                    DotQualifier: null,
+                    InsideLiteralOrComment: false,
+                    Ctes: ctes,
+                    TablesInScope: jsonScopeTables,
+                    PendingJoinTable: null,
+                    OnLeftQualifier: null,
+                    OnLeftColumn: null,
+                    JsonContext: jsonCtx);
+            }
+
+            return EmptyContext(clampedCursor, insideLiteralOrComment: true);
+        }
 
         // Determine prefix and replace span at cursor.
         string prefix = string.Empty;
@@ -142,6 +214,27 @@ public static class SqlScopeAnalyzer
             ? prefixTokenIdx
             : FindFirstTokenStartingAtOrAfter(tokens, relCursor);
 
+        // Check for unquoted JSON operator immediately preceding cursor (e.g. "u.preferences ->> |" or "u.preferences #> |").
+        if (TryAnalyzeUnquotedJsonOperatorContext(tokens, cutoffIdx, out JsonPathCompletionContext? unquotedJsonCtx))
+        {
+            List<TableReference> jsonScopeTables = ExtractScopedTableReferences(
+                tokens, snapshot, cteMap, cutoffIdx, prefixTokenIdx);
+
+            return new SqlCompletionContext(
+                Clause: DetectActiveClauseInEnclosingScope(tokens, cutoffIdx),
+                Prefix: prefix,
+                ReplaceStart: replaceStart,
+                ReplaceLength: replaceLength,
+                DotQualifier: null,
+                InsideLiteralOrComment: false,
+                Ctes: ctes,
+                TablesInScope: jsonScopeTables,
+                PendingJoinTable: null,
+                OnLeftQualifier: null,
+                OnLeftColumn: null,
+                JsonContext: unquotedJsonCtx);
+        }
+
         // Detect dot-qualification: e.g. "u." or "u.em" or "public.ord"
         string? dotQualifier = null;
         if (cutoffIdx >= 2 &&
@@ -151,20 +244,11 @@ public static class SqlScopeAnalyzer
             dotQualifier = tokens[cutoffIdx - 2].UnquotedText;
         }
 
-        // Collect CTEs across the whole statement.
-        List<CteDefinition> ctes = ExtractCtes(tokens, snapshot);
-        Dictionary<string, CteDefinition> cteMap = new(StringComparer.OrdinalIgnoreCase);
-        foreach (CteDefinition cte in ctes)
-        {
-            cteMap[cte.Name] = cte;
-        }
+        // Collect table references across enclosing paren scopes (innermost first, plus outer scopes for correlated subqueries).
+        List<TableReference> tablesInScope = ExtractScopedTableReferences(tokens, snapshot, cteMap, cutoffIdx, prefixTokenIdx);
 
-        // Collect table references across the statement (at the same paren depth as cursor, plus outer scope).
-        int cursorDepth = ComputeDepthAtIndex(tokens, cutoffIdx);
-        List<TableReference> tablesInScope = ExtractTableReferences(tokens, snapshot, cteMap, cursorDepth, prefixTokenIdx);
-
-        // Determine active SQL clause up to cutoffIdx at cursorDepth.
-        SqlClause clause = DetectActiveClause(tokens, cutoffIdx, cursorDepth);
+        // Determine active SQL clause up to cutoffIdx inside the innermost enclosing scope.
+        SqlClause clause = DetectActiveClauseInEnclosingScope(tokens, cutoffIdx);
 
         // If we are in ON clause, find the most recently introduced JOIN target before the cursor
         // and optionally the left-hand column of an "=" comparison (e.g. "ON o.user_id = u.").
@@ -176,7 +260,7 @@ public static class SqlScopeAnalyzer
         {
             for (int i = tablesInScope.Count - 1; i >= 0; i--)
             {
-                if (tablesInScope[i].TokenIndex < cutoffIdx && tablesInScope[i].IsJoinTarget)
+                if (!tablesInScope[i].IsOuterScope && tablesInScope[i].TokenIndex < cutoffIdx && tablesInScope[i].IsJoinTarget)
                 {
                     pendingJoinTable = tablesInScope[i];
                     break;
@@ -197,7 +281,94 @@ public static class SqlScopeAnalyzer
             TablesInScope: tablesInScope,
             PendingJoinTable: pendingJoinTable,
             OnLeftQualifier: onLeftQualifier,
-            OnLeftColumn: onLeftColumn);
+            OnLeftColumn: onLeftColumn,
+            JsonContext: null);
+    }
+
+    /// <summary>
+    /// Detects the active function call and 0-based active parameter index around the cursor.
+    /// </summary>
+    public static (string FunctionName, int ActiveParameterIndex)? FindEnclosingFunctionCall(
+        string sql,
+        int cursorOffset)
+    {
+        if (string.IsNullOrEmpty(sql))
+        {
+            return null;
+        }
+
+        int clampedCursor = Math.Clamp(cursorOffset, 0, sql.Length);
+        SqlStatementSpan? stmt = SqlStatementSplitter.GetStatementAtCursor(sql, clampedCursor);
+        string stmtSql;
+        int relCursor;
+
+        if (stmt is not null && clampedCursor >= stmt.Start && clampedCursor <= stmt.End)
+        {
+            stmtSql = stmt.Text;
+            relCursor = clampedCursor - stmt.Start;
+        }
+        else if (stmt is not null && clampedCursor > stmt.End && !sql[stmt.End..clampedCursor].Contains(';', StringComparison.Ordinal))
+        {
+            stmtSql = sql[stmt.Start..clampedCursor];
+            relCursor = stmtSql.Length;
+        }
+        else
+        {
+            return null;
+        }
+
+        IReadOnlyList<SqlToken> tokens = SqlLexer.Tokenize(stmtSql, includeTrivia: false);
+        int cutoff = tokens.Count;
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            if (tokens[i].Start >= relCursor)
+            {
+                cutoff = i;
+                break;
+            }
+        }
+
+        // Walk backwards from cutoff tracking balanced parens to find the innermost open call paren.
+        int depth = 0;
+        int commasAtCurrentDepth = 0;
+        for (int i = cutoff - 1; i >= 0; i--)
+        {
+            SqlToken tok = tokens[i];
+            if (tok.Kind == SqlTokenKind.CloseParen)
+            {
+                depth++;
+                continue;
+            }
+
+            if (tok.Kind == SqlTokenKind.OpenParen)
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                    continue;
+                }
+
+                // Check if token immediately before '(' is a function name (identifier or keyword like LEFT/RIGHT/CAST/EXTRACT/REPLACE).
+                if (i > 0 && (tokens[i - 1].IsIdentifierLike || tokens[i - 1].Kind == SqlTokenKind.Keyword))
+                {
+                    string candidate = tokens[i - 1].UnquotedText;
+                    if (!IsNonFunctionParenKeyword(candidate))
+                    {
+                        return (candidate, commasAtCurrentDepth);
+                    }
+                }
+
+                // This '(' belongs to a subquery or grouping expression; keep looking outward only if needed.
+                return null;
+            }
+
+            if (depth == 0 && tok.Kind == SqlTokenKind.Comma)
+            {
+                commasAtCurrentDepth++;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -261,6 +432,283 @@ public static class SqlScopeAnalyzer
         return counts;
     }
 
+    private static bool IsNonFunctionParenKeyword(string word)
+    {
+        return word.Equals("IN", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("EXISTS", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("WHERE", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("FROM", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("JOIN", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("ON", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("AND", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("OR", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("NOT", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("AS", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("VALUES", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("OVER", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("SELECT", StringComparison.OrdinalIgnoreCase) ||
+               word.Equals("USING", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryAnalyzeJsonStringContext(
+        List<SqlToken> tokens,
+        int strTokenIdx,
+        SqlToken strTok,
+        int relCursor,
+        int stmtBaseOffset,
+        out JsonPathCompletionContext? jsonCtx,
+        out string prefix,
+        out int replaceStart,
+        out int replaceLen)
+    {
+        jsonCtx = null;
+        prefix = string.Empty;
+        replaceStart = stmtBaseOffset + relCursor;
+        replaceLen = 0;
+
+        int contentStartRel = strTok.Start + 1;
+        if (strTok.Text.Length >= 2 && (strTok.Text[0] == 'E' || strTok.Text[0] == 'e') && strTok.Text[1] == '\'')
+        {
+            contentStartRel = strTok.Start + 2;
+        }
+
+        if (relCursor < contentStartRel)
+        {
+            return false;
+        }
+
+        int typedLen = Math.Max(0, relCursor - contentStartRel);
+        int maxContentLen = Math.Max(0, strTok.Text.Length - (contentStartRel - strTok.Start));
+        string typed = strTok.Text.Substring(contentStartRel - strTok.Start, Math.Min(typedLen, maxContentLen));
+
+        // Case 1: PostgreSQL operators ->, ->>, #>, #>>
+        if (strTokenIdx > 0 && IsJsonOperator(tokens[strTokenIdx - 1]))
+        {
+            string op = tokens[strTokenIdx - 1].Text;
+            bool isPathArray = op is "#>" or "#>>";
+
+            if (!TryExtractJsonBaseAndChain(tokens, strTokenIdx - 1, out string? tableQual, out string columnName, out List<string> parentPath))
+            {
+                return false;
+            }
+
+            if (isPathArray)
+            {
+                // Format: '{notifications,em'
+                string stripped = typed.StartsWith('{') ? typed[1..] : typed;
+                int lastComma = stripped.LastIndexOf(',');
+                if (lastComma >= 0)
+                {
+                    string prior = stripped[..lastComma];
+                    foreach (string seg in prior.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        parentPath.Add(seg.Trim('"'));
+                    }
+
+                    prefix = stripped[(lastComma + 1)..].TrimStart();
+                    int leadingSpaces = stripped[(lastComma + 1)..].Length - prefix.Length;
+                    int braceOffset = typed.StartsWith('{') ? 1 : 0;
+                    replaceStart = stmtBaseOffset + contentStartRel + braceOffset + lastComma + 1 + leadingSpaces;
+                    replaceLen = prefix.Length;
+                }
+                else
+                {
+                    prefix = stripped.TrimStart();
+                    int braceOffset = typed.StartsWith('{') ? 1 : 0;
+                    int leadingSpaces = stripped.Length - prefix.Length;
+                    replaceStart = stmtBaseOffset + contentStartRel + braceOffset + leadingSpaces;
+                    replaceLen = prefix.Length;
+                }
+            }
+            else
+            {
+                prefix = typed;
+                replaceStart = stmtBaseOffset + contentStartRel;
+                replaceLen = typed.Length;
+            }
+
+            jsonCtx = new JsonPathCompletionContext(
+                TableQualifier: tableQual,
+                ColumnName: columnName,
+                ParentPath: parentPath,
+                IsPathArraySyntax: isPathArray,
+                InsideQuotes: true);
+            return true;
+        }
+
+        // Case 2: SQLite json_extract(col, '$.a.b')
+        if (strTokenIdx >= 4 &&
+            tokens[strTokenIdx - 1].Kind == SqlTokenKind.Comma &&
+            TryMatchJsonExtractCall(tokens, strTokenIdx - 2, out string? sqTableQual, out string sqColName))
+        {
+            List<string> parentPath = [];
+            string pathText = typed;
+            int prefixOffsetInTyped = 0;
+
+            if (pathText.StartsWith("$.", StringComparison.Ordinal))
+            {
+                pathText = pathText[2..];
+                prefixOffsetInTyped = 2;
+            }
+            else if (pathText.StartsWith('$'))
+            {
+                pathText = pathText[1..];
+                prefixOffsetInTyped = 1;
+            }
+
+            int lastDot = pathText.LastIndexOf('.');
+            if (lastDot >= 0)
+            {
+                string prior = pathText[..lastDot];
+                foreach (string seg in prior.Split('.', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    parentPath.Add(seg);
+                }
+
+                prefix = pathText[(lastDot + 1)..];
+                replaceStart = stmtBaseOffset + contentStartRel + prefixOffsetInTyped + lastDot + 1;
+                replaceLen = prefix.Length;
+            }
+            else
+            {
+                prefix = pathText;
+                replaceStart = stmtBaseOffset + contentStartRel + prefixOffsetInTyped;
+                replaceLen = prefix.Length;
+            }
+
+            jsonCtx = new JsonPathCompletionContext(
+                TableQualifier: sqTableQual,
+                ColumnName: sqColName,
+                ParentPath: parentPath,
+                IsPathArraySyntax: false,
+                InsideQuotes: true);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryAnalyzeUnquotedJsonOperatorContext(
+        List<SqlToken> tokens,
+        int cutoffIdx,
+        out JsonPathCompletionContext? jsonCtx)
+    {
+        jsonCtx = null;
+        if (cutoffIdx < 2 || !IsJsonOperator(tokens[cutoffIdx - 1]))
+        {
+            return false;
+        }
+
+        string op = tokens[cutoffIdx - 1].Text;
+        bool isPathArray = op is "#>" or "#>>";
+
+        if (!TryExtractJsonBaseAndChain(tokens, cutoffIdx - 1, out string? tableQual, out string columnName, out List<string> parentPath))
+        {
+            return false;
+        }
+
+        jsonCtx = new JsonPathCompletionContext(
+            TableQualifier: tableQual,
+            ColumnName: columnName,
+            ParentPath: parentPath,
+            IsPathArraySyntax: isPathArray,
+            InsideQuotes: false);
+        return true;
+    }
+
+    private static bool TryExtractJsonBaseAndChain(
+        List<SqlToken> tokens,
+        int operatorIdx,
+        out string? tableQualifier,
+        out string columnName,
+        out List<string> parentPath)
+    {
+        tableQualifier = null;
+        columnName = string.Empty;
+        parentPath = [];
+
+        int idx = operatorIdx - 1;
+        List<string> reversedSegments = [];
+
+        // Walk backward across chained "-> 'key'" / "->> 'key'" hops.
+        while (idx >= 2 &&
+               tokens[idx].Kind == SqlTokenKind.StringLiteral &&
+               IsJsonOperator(tokens[idx - 1]))
+        {
+            string keyText = UnquoteSingleQuoted(tokens[idx].Text);
+            if (!string.IsNullOrEmpty(keyText))
+            {
+                reversedSegments.Add(keyText);
+            }
+
+            idx -= 2;
+        }
+
+        if (idx < 0 || !tokens[idx].IsIdentifierLike)
+        {
+            return false;
+        }
+
+        columnName = tokens[idx].UnquotedText;
+        if (idx >= 2 &&
+            tokens[idx - 1].Kind == SqlTokenKind.Dot &&
+            tokens[idx - 2].IsIdentifierLike)
+        {
+            tableQualifier = tokens[idx - 2].UnquotedText;
+        }
+
+        reversedSegments.Reverse();
+        parentPath = reversedSegments;
+        return true;
+    }
+
+    private static bool TryMatchJsonExtractCall(
+        List<SqlToken> tokens,
+        int colEndIdx,
+        out string? tableQualifier,
+        out string columnName)
+    {
+        tableQualifier = null;
+        columnName = string.Empty;
+
+        if (colEndIdx < 2 || !tokens[colEndIdx].IsIdentifierLike)
+        {
+            return false;
+        }
+
+        columnName = tokens[colEndIdx].UnquotedText;
+        int openParenIdx = colEndIdx - 1;
+        if (colEndIdx >= 3 &&
+            tokens[colEndIdx - 1].Kind == SqlTokenKind.Dot &&
+            tokens[colEndIdx - 2].IsIdentifierLike)
+        {
+            tableQualifier = tokens[colEndIdx - 2].UnquotedText;
+            openParenIdx = colEndIdx - 3;
+        }
+
+        if (openParenIdx < 1 || tokens[openParenIdx].Kind != SqlTokenKind.OpenParen)
+        {
+            return false;
+        }
+
+        string fnName = tokens[openParenIdx - 1].UnquotedText;
+        return fnName.Equals("json_extract", StringComparison.OrdinalIgnoreCase) ||
+               fnName.Equals("json_type", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsJsonOperator(SqlToken tok)
+        => tok.Kind == SqlTokenKind.Operator && tok.Text is "->" or "->>" or "#>" or "#>>";
+
+    private static string UnquoteSingleQuoted(string literal)
+    {
+        if (literal.Length >= 2 && literal[0] == '\'' && literal[^1] == '\'')
+        {
+            return literal[1..^1].Replace("''", "'", StringComparison.Ordinal);
+        }
+
+        return literal.Trim('\'');
+    }
+
     private static SqlCompletionContext EmptyContext(int cursor, bool insideLiteralOrComment)
         => new(SqlClause.Unknown, string.Empty, cursor, 0, null, insideLiteralOrComment, [], [], null, null, null);
 
@@ -301,22 +749,104 @@ public static class SqlScopeAnalyzer
         return tokens.Count;
     }
 
-    private static int ComputeDepthAtIndex(List<SqlToken> tokens, int index)
+    /// <summary>
+    /// Computes the chain of enclosing scopes from innermost to outermost containing cutoffIdx.
+    /// </summary>
+    private static List<(int Start, int End)> ComputeEnclosingScopes(List<SqlToken> tokens, int cutoffIdx)
     {
-        int depth = 0;
-        for (int i = 0; i < index && i < tokens.Count; i++)
+        Stack<int> openStack = new();
+        List<(int Start, int End)> enclosing = [];
+
+        for (int i = 0; i < tokens.Count; i++)
         {
             if (tokens[i].Kind == SqlTokenKind.OpenParen)
             {
-                depth++;
+                openStack.Push(i);
             }
-            else if (tokens[i].Kind == SqlTokenKind.CloseParen && depth > 0)
+            else if (tokens[i].Kind == SqlTokenKind.CloseParen && openStack.Count > 0)
             {
-                depth--;
+                int openIdx = openStack.Pop();
+                if (openIdx < cutoffIdx && cutoffIdx <= i)
+                {
+                    enclosing.Add((openIdx + 1, i));
+                }
             }
         }
 
-        return depth;
+        // Any still-open parens before cutoffIdx extend to end of tokens.
+        while (openStack.Count > 0)
+        {
+            int openIdx = openStack.Pop();
+            if (openIdx < cutoffIdx)
+            {
+                enclosing.Add((openIdx + 1, tokens.Count));
+            }
+        }
+
+        // Add outermost root statement scope.
+        enclosing.Add((0, tokens.Count));
+
+        // Sort from innermost (smallest span) to outermost (largest span).
+        enclosing.Sort(static (a, b) => (a.End - a.Start).CompareTo(b.End - b.Start));
+        return enclosing;
+    }
+
+    private static List<TableReference> ExtractScopedTableReferences(
+        List<SqlToken> tokens,
+        SchemaSnapshot snapshot,
+        Dictionary<string, CteDefinition> cteMap,
+        int cutoffIdx,
+        int prefixTokenIdx)
+    {
+        List<(int Start, int End)> scopes = ComputeEnclosingScopes(tokens, cutoffIdx);
+        List<TableReference> result = [];
+        HashSet<string> seenQualifiers = new(StringComparer.OrdinalIgnoreCase);
+
+        int cteSectionEnd = tokens.Count > 0 && tokens[0].IsKeyword("WITH")
+            ? SkipCteSection(tokens)
+            : 0;
+
+        for (int sIdx = 0; sIdx < scopes.Count; sIdx++)
+        {
+            (int start, int end) = scopes[sIdx];
+            bool isOuter = sIdx > 0;
+
+            // At root scope (0, tokens.Count), skip the leading WITH ... (...) CTE definitions.
+            int effectiveStart = start == 0 && end == tokens.Count && cteSectionEnd > 0
+                ? cteSectionEnd
+                : start;
+
+            // Skip root scope if the cursor itself is inside one of the CTE definitions.
+            if (isOuter && start == 0 && end == tokens.Count && cteSectionEnd > 0 && cutoffIdx < cteSectionEnd)
+            {
+                continue;
+            }
+
+            List<TableReference> scopeRefs = ExtractTableReferencesInRange(
+                tokens,
+                effectiveStart,
+                end,
+                snapshot,
+                cteMap,
+                prefixTokenIdx,
+                isOuterScope: isOuter);
+
+            foreach (TableReference r in scopeRefs)
+            {
+                // Inner-scope aliases shadow outer-scope aliases with the same qualifier.
+                if (!isOuter || seenQualifiers.Add(r.EffectiveQualifier))
+                {
+                    if (!isOuter)
+                    {
+                        seenQualifiers.Add(r.EffectiveQualifier);
+                    }
+
+                    result.Add(r);
+                }
+            }
+        }
+
+        return result;
     }
 
     private static List<CteDefinition> ExtractCtes(List<SqlToken> tokens, SchemaSnapshot snapshot)
@@ -326,6 +856,8 @@ public static class SqlScopeAnalyzer
         {
             return ctes;
         }
+
+        Dictionary<string, CteDefinition> progressiveCteMap = new(StringComparer.OrdinalIgnoreCase);
 
         int i = 1;
         if (i < tokens.Count && tokens[i].IsKeyword("RECURSIVE"))
@@ -368,7 +900,6 @@ public static class SqlScopeAnalyzer
                 i++;
             }
 
-            // Optional [NOT] MATERIALIZED
             if (i < tokens.Count && tokens[i].IsKeyword("NOT"))
             {
                 i++;
@@ -402,11 +933,14 @@ public static class SqlScopeAnalyzer
             }
 
             int bodyEnd = depth == 0 ? i - 1 : tokens.Count;
-            List<string> columns = explicitCols.Count > 0
-                ? explicitCols
-                : InferProjectedColumns(tokens, bodyStart, bodyEnd, snapshot);
+            IReadOnlyList<InferredColumn> inferred = explicitCols.Count > 0
+                ? explicitCols.Select(static c => new InferredColumn(c)).ToList()
+                : InferProjectedColumns(tokens, bodyStart, bodyEnd, snapshot, progressiveCteMap);
 
-            ctes.Add(new CteDefinition(cteName, columns));
+            List<string> colNames = inferred.Select(static c => c.Name).ToList();
+            CteDefinition def = new(cteName, colNames, inferred);
+            ctes.Add(def);
+            progressiveCteMap[cteName] = def;
 
             if (i < tokens.Count && tokens[i].Kind == SqlTokenKind.Comma)
             {
@@ -420,25 +954,38 @@ public static class SqlScopeAnalyzer
         return ctes;
     }
 
-    private static List<string> InferProjectedColumns(
+    private static List<InferredColumn> InferProjectedColumns(
         List<SqlToken> tokens,
         int start,
         int end,
-        SchemaSnapshot snapshot)
+        SchemaSnapshot snapshot,
+        Dictionary<string, CteDefinition> cteMap,
+        int recursionDepth = 0)
     {
-        List<string> result = [];
-        if (start >= end || !tokens[start].IsKeyword("SELECT"))
+        List<InferredColumn> result = [];
+        if (recursionDepth > 6 || start >= end)
         {
             return result;
         }
 
-        int i = start + 1;
+        int selectIdx = start;
+        if (tokens[selectIdx].IsKeyword("WITH"))
+        {
+            selectIdx = SkipCteSectionFrom(tokens, selectIdx, end);
+        }
+
+        if (selectIdx >= end || !tokens[selectIdx].IsKeyword("SELECT"))
+        {
+            return result;
+        }
+
+        int i = selectIdx + 1;
         if (i < end && (tokens[i].IsKeyword("DISTINCT") || tokens[i].IsKeyword("ALL")))
         {
             i++;
         }
 
-        // Find matching FROM at relative depth 0 to expand SELECT * if needed.
+        // Find matching FROM at relative depth 0.
         int fromIdx = -1;
         int d = 0;
         for (int k = i; k < end; k++)
@@ -447,7 +994,7 @@ public static class SqlScopeAnalyzer
             {
                 d++;
             }
-            else if (tokens[k].Kind == SqlTokenKind.CloseParen)
+            else if (tokens[k].Kind == SqlTokenKind.CloseParen && d > 0)
             {
                 d--;
             }
@@ -457,6 +1004,11 @@ public static class SqlScopeAnalyzer
                 break;
             }
         }
+
+        // Collect inner table references so we can resolve types, u.*, and *.
+        List<TableReference> innerRefs = fromIdx >= 0
+            ? ExtractTableReferencesInRange(tokens, fromIdx, end, snapshot, cteMap, prefixTokenIdx: -1, isOuterScope: false, recursionDepth + 1)
+            : [];
 
         int selectEnd = fromIdx >= 0 ? fromIdx : end;
         int itemStart = i;
@@ -481,33 +1033,39 @@ public static class SqlScopeAnalyzer
 
             if (k > itemStart)
             {
-                if (k - itemStart == 1 && tokens[itemStart].Text == "*" && fromIdx >= 0 && fromIdx + 1 < end)
-                {
-                    // Expand SELECT * from first table in FROM clause
-                    string? sch = null;
-                    string tbl = tokens[fromIdx + 1].UnquotedText;
-                    if (fromIdx + 3 < end && tokens[fromIdx + 2].Kind == SqlTokenKind.Dot)
-                    {
-                        sch = tbl;
-                        tbl = tokens[fromIdx + 3].UnquotedText;
-                    }
+                int itemLen = k - itemStart;
 
-                    TableInfo? info = snapshot.FindTable(sch, tbl);
-                    if (info is not null)
+                // SELECT *
+                if (itemLen == 1 && tokens[itemStart].Text == "*")
+                {
+                    foreach (TableReference r in innerRefs)
                     {
-                        foreach (ColumnInfo col in info.Columns)
-                        {
-                            result.Add(col.Name);
-                        }
+                        AppendColumnsFromTableRef(r, result);
+                    }
+                }
+                // SELECT alias.*
+                else if (itemLen == 3 &&
+                         tokens[itemStart].IsIdentifierLike &&
+                         tokens[itemStart + 1].Kind == SqlTokenKind.Dot &&
+                         tokens[itemStart + 2].Text == "*")
+                {
+                    string qual = tokens[itemStart].UnquotedText;
+                    TableReference? matched = FindTableRefByQualifier(innerRefs, qual);
+                    if (matched is not null)
+                    {
+                        AppendColumnsFromTableRef(matched, result);
                     }
                 }
                 else
                 {
-                    // Check for explicit "... AS alias" or trailing identifier "u.email" / "email"
+                    // Check for explicit "... AS alias" or implicit trailing alias or "qual.col" or "col"
                     SqlToken last = tokens[k - 1];
                     if (last.IsIdentifierLike)
                     {
-                        result.Add(last.UnquotedText);
+                        string outputName = last.UnquotedText;
+                        (string? dataType, TableInfo? srcTable, string? srcCol) = ResolveProjectionMetadata(
+                            tokens, itemStart, k, innerRefs);
+                        result.Add(new InferredColumn(outputName, dataType, srcTable, srcCol));
                     }
                 }
             }
@@ -518,24 +1076,148 @@ public static class SqlScopeAnalyzer
         return result;
     }
 
-    private static List<TableReference> ExtractTableReferences(
+    private static (string? DataType, TableInfo? SourceTable, string? SourceColumn) ResolveProjectionMetadata(
         List<SqlToken> tokens,
+        int itemStart,
+        int itemEnd,
+        List<TableReference> innerRefs)
+    {
+        // Strip trailing "AS alias" or trailing bare alias if expression is "qual.col alias"
+        int exprEnd = itemEnd;
+        if (exprEnd - itemStart >= 3 && tokens[exprEnd - 2].IsKeyword("AS"))
+        {
+            exprEnd -= 2;
+        }
+        else if (exprEnd - itemStart == 4 &&
+                 tokens[itemStart].IsIdentifierLike &&
+                 tokens[itemStart + 1].Kind == SqlTokenKind.Dot &&
+                 tokens[itemStart + 2].IsIdentifierLike &&
+                 tokens[itemStart + 3].IsIdentifierLike)
+        {
+            exprEnd = itemStart + 3;
+        }
+        else if (exprEnd - itemStart == 2 &&
+                 tokens[itemStart].IsIdentifierLike &&
+                 tokens[itemStart + 1].IsIdentifierLike)
+        {
+            exprEnd = itemStart + 1;
+        }
+
+        int exprLen = exprEnd - itemStart;
+        if (exprLen == 3 &&
+            tokens[itemStart].IsIdentifierLike &&
+            tokens[itemStart + 1].Kind == SqlTokenKind.Dot &&
+            tokens[itemStart + 2].IsIdentifierLike)
+        {
+            string qual = tokens[itemStart].UnquotedText;
+            string colName = tokens[itemStart + 2].UnquotedText;
+            TableReference? r = FindTableRefByQualifier(innerRefs, qual);
+            return LookupColumnMetadata(r, colName);
+        }
+
+        if (exprLen == 1 && tokens[itemStart].IsIdentifierLike)
+        {
+            string colName = tokens[itemStart].UnquotedText;
+            foreach (TableReference r in innerRefs)
+            {
+                (string? dt, TableInfo? st, string? sc) = LookupColumnMetadata(r, colName);
+                if (dt is not null || st is not null)
+                {
+                    return (dt, st, sc);
+                }
+            }
+        }
+
+        return (null, null, null);
+    }
+
+    private static (string? DataType, TableInfo? SourceTable, string? SourceColumn) LookupColumnMetadata(
+        TableReference? tableRef,
+        string colName)
+    {
+        if (tableRef is null)
+        {
+            return (null, null, null);
+        }
+
+        if (tableRef.ResolvedTable is TableInfo tbl)
+        {
+            ColumnInfo? col = tbl.FindColumn(colName);
+            if (col is not null)
+            {
+                return (col.DataType, tbl, col.Name);
+            }
+        }
+        else if (tableRef.DerivedColumns is not null)
+        {
+            InferredColumn? col = tableRef.DerivedColumns.FirstOrDefault(c =>
+                c.Name.Equals(colName, StringComparison.OrdinalIgnoreCase));
+            if (col is not null)
+            {
+                return (col.DataType, col.SourceTable, col.SourceColumn);
+            }
+        }
+        else if (tableRef.ResolvedCte?.InferredColumns is not null)
+        {
+            InferredColumn? col = tableRef.ResolvedCte.InferredColumns.FirstOrDefault(c =>
+                c.Name.Equals(colName, StringComparison.OrdinalIgnoreCase));
+            if (col is not null)
+            {
+                return (col.DataType, col.SourceTable, col.SourceColumn);
+            }
+        }
+
+        return (null, null, null);
+    }
+
+    private static void AppendColumnsFromTableRef(TableReference r, List<InferredColumn> target)
+    {
+        if (r.ResolvedTable is TableInfo tbl)
+        {
+            foreach (ColumnInfo col in tbl.Columns)
+            {
+                target.Add(new InferredColumn(col.Name, col.DataType, tbl, col.Name));
+            }
+        }
+        else if (r.DerivedColumns is not null)
+        {
+            target.AddRange(r.DerivedColumns);
+        }
+        else if (r.ResolvedCte is CteDefinition cte)
+        {
+            if (cte.InferredColumns is not null)
+            {
+                target.AddRange(cte.InferredColumns);
+            }
+            else
+            {
+                foreach (string c in cte.Columns)
+                {
+                    target.Add(new InferredColumn(c));
+                }
+            }
+        }
+    }
+
+    private static TableReference? FindTableRefByQualifier(List<TableReference> refs, string qualifier)
+        => refs.FirstOrDefault(r =>
+            (r.Alias is not null && r.Alias.Equals(qualifier, StringComparison.OrdinalIgnoreCase)) ||
+            r.TableName.Equals(qualifier, StringComparison.OrdinalIgnoreCase));
+
+    private static List<TableReference> ExtractTableReferencesInRange(
+        List<SqlToken> tokens,
+        int rangeStart,
+        int rangeEnd,
         SchemaSnapshot snapshot,
         Dictionary<string, CteDefinition> cteMap,
-        int targetDepth,
-        int prefixTokenIdx)
+        int prefixTokenIdx,
+        bool isOuterScope,
+        int recursionDepth = 0)
     {
         List<TableReference> refs = [];
         int depth = 0;
 
-        // Skip leading WITH ... (...) section at depth 0 if targetDepth == 0 so CTE inner tables don't pollute outer scope.
-        int i = 0;
-        if (targetDepth == 0 && tokens.Count > 0 && tokens[0].IsKeyword("WITH"))
-        {
-            i = SkipCteSection(tokens);
-        }
-
-        for (; i < tokens.Count; i++)
+        for (int i = rangeStart; i < rangeEnd; i++)
         {
             SqlToken tok = tokens[i];
             if (tok.Kind == SqlTokenKind.OpenParen)
@@ -554,7 +1236,7 @@ public static class SqlScopeAnalyzer
                 continue;
             }
 
-            if (depth > targetDepth)
+            if (depth != 0)
             {
                 continue;
             }
@@ -570,25 +1252,26 @@ public static class SqlScopeAnalyzer
             }
 
             int pos = i + 1;
-            if (pos < tokens.Count && tokens[pos].IsKeyword("ONLY"))
+            if (pos < rangeEnd && tokens[pos].IsKeyword("ONLY"))
             {
                 pos++;
             }
 
-            if (pos < tokens.Count && tokens[pos].IsKeyword("LATERAL"))
+            if (pos < rangeEnd && tokens[pos].IsKeyword("LATERAL"))
             {
                 pos++;
             }
 
-            // Parse one table reference (or comma-separated list for FROM).
-            while (pos < tokens.Count)
+            // Parse one table reference or derived table (or comma-separated list for FROM).
+            while (pos < rangeEnd)
             {
                 if (tokens[pos].Kind == SqlTokenKind.OpenParen)
                 {
-                    // Subquery in FROM/JOIN: skip balanced parens and capture subquery alias if present.
+                    // Derived table: FROM (SELECT ...) [AS] alias
+                    int subStart = pos + 1;
                     int subDepth = 1;
                     pos++;
-                    while (pos < tokens.Count && subDepth > 0)
+                    while (pos < rangeEnd && subDepth > 0)
                     {
                         if (tokens[pos].Kind == SqlTokenKind.OpenParen)
                         {
@@ -602,17 +1285,42 @@ public static class SqlScopeAnalyzer
                         pos++;
                     }
 
-                    if (pos < tokens.Count && tokens[pos].IsKeyword("AS"))
+                    int subEnd = subDepth == 0 ? pos - 1 : rangeEnd;
+                    int aliasTokenIdx = pos;
+                    string? derivedAlias = null;
+
+                    if (pos < rangeEnd && tokens[pos].IsKeyword("AS"))
                     {
                         pos++;
                     }
 
-                    if (pos < tokens.Count && tokens[pos].IsIdentifierLike)
+                    if (pos < rangeEnd &&
+                        pos != prefixTokenIdx &&
+                        tokens[pos].IsIdentifierLike &&
+                        !NonAliasKeywords.Contains(tokens[pos].Text))
                     {
+                        aliasTokenIdx = pos;
+                        derivedAlias = tokens[pos].UnquotedText;
                         pos++;
                     }
 
-                    if (isFrom && pos < tokens.Count && tokens[pos].Kind == SqlTokenKind.Comma)
+                    if (!string.IsNullOrEmpty(derivedAlias) && subStart < subEnd)
+                    {
+                        IReadOnlyList<InferredColumn> derivedCols = InferProjectedColumns(
+                            tokens, subStart, subEnd, snapshot, cteMap, recursionDepth + 1);
+                        refs.Add(new TableReference(
+                            Schema: null,
+                            TableName: derivedAlias,
+                            Alias: derivedAlias,
+                            TokenIndex: aliasTokenIdx,
+                            IsJoinTarget: isJoin,
+                            ResolvedTable: null,
+                            ResolvedCte: null,
+                            DerivedColumns: derivedCols,
+                            IsOuterScope: isOuterScope));
+                    }
+
+                    if (isFrom && pos < rangeEnd && tokens[pos].Kind == SqlTokenKind.Comma)
                     {
                         pos++;
                         continue;
@@ -626,16 +1334,14 @@ public static class SqlScopeAnalyzer
                     break;
                 }
 
-                // Do not treat the partially-typed token currently under the cursor as a completed table reference.
                 if (pos == prefixTokenIdx)
                 {
                     break;
                 }
 
-                // Do not treat an incomplete "schema." qualifier (dangling dot) as a table name.
-                if (pos + 1 < tokens.Count &&
+                if (pos + 1 < rangeEnd &&
                     tokens[pos + 1].Kind == SqlTokenKind.Dot &&
-                    (pos + 2 >= tokens.Count || pos + 2 == prefixTokenIdx || !tokens[pos + 2].IsIdentifierLike))
+                    (pos + 2 >= rangeEnd || pos + 2 == prefixTokenIdx || !tokens[pos + 2].IsIdentifierLike))
                 {
                     break;
                 }
@@ -645,7 +1351,7 @@ public static class SqlScopeAnalyzer
                 string tableName = tokens[pos].UnquotedText;
                 pos++;
 
-                if (pos + 1 < tokens.Count &&
+                if (pos + 1 < rangeEnd &&
                     tokens[pos].Kind == SqlTokenKind.Dot &&
                     tokens[pos + 1].IsIdentifierLike)
                 {
@@ -655,9 +1361,9 @@ public static class SqlScopeAnalyzer
                 }
 
                 string? alias = null;
-                if (pos < tokens.Count && tokens[pos].IsKeyword("AS"))
+                if (pos < rangeEnd && tokens[pos].IsKeyword("AS"))
                 {
-                    if (pos + 1 < tokens.Count && tokens[pos + 1].IsIdentifierLike && pos + 1 != prefixTokenIdx)
+                    if (pos + 1 < rangeEnd && tokens[pos + 1].IsIdentifierLike && pos + 1 != prefixTokenIdx)
                     {
                         alias = tokens[pos + 1].UnquotedText;
                         pos += 2;
@@ -667,7 +1373,7 @@ public static class SqlScopeAnalyzer
                         pos++;
                     }
                 }
-                else if (pos < tokens.Count &&
+                else if (pos < rangeEnd &&
                          pos != prefixTokenIdx &&
                          tokens[pos].IsIdentifierLike &&
                          !NonAliasKeywords.Contains(tokens[pos].Text))
@@ -686,9 +1392,11 @@ public static class SqlScopeAnalyzer
                     TokenIndex: refTokenIdx,
                     IsJoinTarget: isJoin,
                     ResolvedTable: resolvedTable,
-                    ResolvedCte: resolvedCte));
+                    ResolvedCte: resolvedCte,
+                    DerivedColumns: null,
+                    IsOuterScope: isOuterScope));
 
-                if (isFrom && pos < tokens.Count && tokens[pos].Kind == SqlTokenKind.Comma)
+                if (isFrom && pos < rangeEnd && tokens[pos].Kind == SqlTokenKind.Comma)
                 {
                     pos++;
                     continue;
@@ -702,14 +1410,17 @@ public static class SqlScopeAnalyzer
     }
 
     private static int SkipCteSection(List<SqlToken> tokens)
+        => SkipCteSectionFrom(tokens, 0, tokens.Count);
+
+    private static int SkipCteSectionFrom(List<SqlToken> tokens, int startIdx, int endIdx)
     {
-        int i = 1;
-        if (i < tokens.Count && tokens[i].IsKeyword("RECURSIVE"))
+        int i = startIdx + 1;
+        if (i < endIdx && tokens[i].IsKeyword("RECURSIVE"))
         {
             i++;
         }
 
-        while (i < tokens.Count)
+        while (i < endIdx)
         {
             if (!tokens[i].IsIdentifierLike)
             {
@@ -717,36 +1428,36 @@ public static class SqlScopeAnalyzer
             }
 
             i++;
-            if (i < tokens.Count && tokens[i].Kind == SqlTokenKind.OpenParen)
+            if (i < endIdx && tokens[i].Kind == SqlTokenKind.OpenParen)
             {
-                i = SkipBalancedParens(tokens, i);
+                i = SkipBalancedParens(tokens, i, endIdx);
             }
 
-            if (i < tokens.Count && tokens[i].IsKeyword("AS"))
+            if (i < endIdx && tokens[i].IsKeyword("AS"))
             {
                 i++;
             }
 
-            if (i < tokens.Count && tokens[i].IsKeyword("NOT"))
+            if (i < endIdx && tokens[i].IsKeyword("NOT"))
             {
                 i++;
             }
 
-            if (i < tokens.Count && tokens[i].IsKeyword("MATERIALIZED"))
+            if (i < endIdx && tokens[i].IsKeyword("MATERIALIZED"))
             {
                 i++;
             }
 
-            if (i < tokens.Count && tokens[i].Kind == SqlTokenKind.OpenParen)
+            if (i < endIdx && tokens[i].Kind == SqlTokenKind.OpenParen)
             {
-                i = SkipBalancedParens(tokens, i);
+                i = SkipBalancedParens(tokens, i, endIdx);
             }
             else
             {
                 return i;
             }
 
-            if (i < tokens.Count && tokens[i].Kind == SqlTokenKind.Comma)
+            if (i < endIdx && tokens[i].Kind == SqlTokenKind.Comma)
             {
                 i++;
                 continue;
@@ -758,11 +1469,11 @@ public static class SqlScopeAnalyzer
         return i;
     }
 
-    private static int SkipBalancedParens(List<SqlToken> tokens, int openIdx)
+    private static int SkipBalancedParens(List<SqlToken> tokens, int openIdx, int limit)
     {
         int depth = 1;
         int i = openIdx + 1;
-        while (i < tokens.Count && depth > 0)
+        while (i < limit && depth > 0)
         {
             if (tokens[i].Kind == SqlTokenKind.OpenParen)
             {
@@ -779,12 +1490,14 @@ public static class SqlScopeAnalyzer
         return i;
     }
 
-    private static SqlClause DetectActiveClause(List<SqlToken> tokens, int cutoffIdx, int targetDepth)
+    private static SqlClause DetectActiveClauseInEnclosingScope(List<SqlToken> tokens, int cutoffIdx)
     {
+        List<(int Start, int End)> scopes = ComputeEnclosingScopes(tokens, cutoffIdx);
+        (int scopeStart, int _) = scopes[0];
         int depth = 0;
         SqlClause current = SqlClause.Unknown;
 
-        for (int i = 0; i < cutoffIdx && i < tokens.Count; i++)
+        for (int i = scopeStart; i < cutoffIdx && i < tokens.Count; i++)
         {
             SqlToken tok = tokens[i];
             if (tok.Kind == SqlTokenKind.OpenParen)
@@ -803,7 +1516,7 @@ public static class SqlScopeAnalyzer
                 continue;
             }
 
-            if (depth != targetDepth || tok.Kind != SqlTokenKind.Keyword)
+            if (depth != 0 || tok.Kind != SqlTokenKind.Keyword)
             {
                 continue;
             }
@@ -862,7 +1575,73 @@ public static class SqlScopeAnalyzer
             }
         }
 
+        // If inside a parenthesized expression that doesn't start a SELECT (e.g. WHERE (u.id = 1 AND ...)),
+        // fall back to outer scope's active clause.
+        if (current == SqlClause.Unknown && scopes.Count > 1)
+        {
+            return DetectActiveClauseAtScopeIndex(tokens, cutoffIdx, scopes, 1);
+        }
+
         return current;
+    }
+
+    private static SqlClause DetectActiveClauseAtScopeIndex(
+        List<SqlToken> tokens,
+        int cutoffIdx,
+        List<(int Start, int End)> scopes,
+        int scopeIdx)
+    {
+        if (scopeIdx >= scopes.Count)
+        {
+            return SqlClause.Unknown;
+        }
+
+        (int scopeStart, int _) = scopes[scopeIdx];
+        int depth = 0;
+        SqlClause current = SqlClause.Unknown;
+
+        for (int i = scopeStart; i < cutoffIdx && i < tokens.Count; i++)
+        {
+            SqlToken tok = tokens[i];
+            if (tok.Kind == SqlTokenKind.OpenParen)
+            {
+                depth++;
+                continue;
+            }
+
+            if (tok.Kind == SqlTokenKind.CloseParen)
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                }
+
+                continue;
+            }
+
+            if (depth != 0 || tok.Kind != SqlTokenKind.Keyword)
+            {
+                continue;
+            }
+
+            if (tok.IsKeyword("SELECT")) current = SqlClause.Select;
+            else if (tok.IsKeyword("FROM")) current = current == SqlClause.DeleteFrom ? SqlClause.DeleteFrom : SqlClause.From;
+            else if (tok.IsKeyword("JOIN")) current = SqlClause.Join;
+            else if (tok.IsKeyword("ON")) current = SqlClause.On;
+            else if (tok.IsKeyword("WHERE")) current = SqlClause.Where;
+            else if (tok.IsKeyword("GROUP")) current = SqlClause.GroupBy;
+            else if (tok.IsKeyword("HAVING")) current = SqlClause.Having;
+            else if (tok.IsKeyword("ORDER")) current = SqlClause.OrderBy;
+            else if (tok.IsKeyword("INTO")) current = SqlClause.InsertInto;
+            else if (tok.IsKeyword("UPDATE")) current = SqlClause.Update;
+            else if (tok.IsKeyword("SET")) current = SqlClause.Set;
+            else if (tok.IsKeyword("DELETE")) current = SqlClause.DeleteFrom;
+            else if (tok.IsKeyword("RETURNING")) current = SqlClause.Returning;
+        }
+
+        return current == SqlClause.Unknown && scopeIdx + 1 < scopes.Count
+            ? DetectActiveClauseAtScopeIndex(tokens, cutoffIdx, scopes, scopeIdx + 1)
+            : current;
     }
 
     private static (string? Qualifier, string? Column) TryExtractOnEqualsLhs(

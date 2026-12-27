@@ -6,6 +6,7 @@
   <ItemGroup>
     <ProjectReference Include="..\MyDb.Core\MyDb.Core.csproj" />
     <ProjectReference Include="..\MyDb.Postgres\MyDb.Postgres.csproj" />
+    <ProjectReference Include="..\MyDb.Sqlite\MyDb.Sqlite.csproj" />
     <ProjectReference Include="..\MyDb.Schema\MyDb.Schema.csproj" />
     <ProjectReference Include="..\MyDb.Completion\MyDb.Completion.csproj" />
   </ItemGroup>

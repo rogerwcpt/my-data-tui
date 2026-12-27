@@ -1,4 +1,5 @@
 using MyDb.Core.Models;
+using MyDb.Core.Providers;
 using MyDb.Schema;
 using Npgsql;
 
@@ -8,7 +9,7 @@ namespace MyDb.Postgres;
 /// Introspects PostgreSQL metadata (schemas, tables, partitioned tables, views, columns, PKs, FKs,
 /// indexes, functions/procedures, enums, sequences, and triggers) in 3 bulk pg_catalog round-trips.
 /// </summary>
-public sealed class PostgresSchemaIntrospector
+public sealed class PostgresSchemaIntrospector : ISchemaIntrospector
 {
     private const string SchemasAndRelationsSql = """
         SELECT n.nspname AS schema_name,

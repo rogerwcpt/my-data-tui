@@ -1,6 +1,6 @@
-# mydb — Fast PostgreSQL TUI & Headless CLI
+# mydb — Fast Multi-Dialect SQL TUI & Headless CLI (PostgreSQL & SQLite)
 
-A fast, open-source .NET terminal database client (`mydb`) and companion headless CLI (`mydb-cli`) designed around DataGrip's daily querying loop — featuring **lock-free, foreign-key-aware `JOIN ... ON ...` autocompletion** that works mid-keystroke on incomplete SQL.
+A fast, open-source .NET terminal database client (`mydb`) and companion headless CLI (`mydb-cli`) designed around DataGrip's daily querying loop — featuring **lock-free, foreign-key-aware `JOIN ... ON ...`, derived-table, correlated-subquery, and `jsonb` path autocompletion** that works mid-keystroke on incomplete SQL.
 
 ---
 
@@ -26,23 +26,43 @@ Pretty-printed JSON/JSONB inspection paired with a vertical record view for wide
 
 ---
 
-## Highlights
+## Features
 
-- **FK-Aware `JOIN` & `ON` Autocompletion**: Introspects `pg_catalog` in 3 bulk queries into an immutable in-memory `SchemaSnapshot` graph. Zero database round-trips on keystrokes; `< 5 ms` on 200-table schemas.
-  - Explicit outbound and inbound FKs emit complete snippets (`orders o ON o.user_id = u.id`), including composite multi-column FKs and collision-free short aliases (`order_items` → `oi`).
-  - Implicit naming-convention fallback (`customer_id` → `customers.id`, `category_id` → `categories.id`) when databases omit FK constraints.
-  - Recently joined table pairs boosted from local `history.jsonl`.
-  - Error-tolerant PostgreSQL lexer supporting CTEs, duplicate aliases, `$$`/`$tag$` dollar-quoting, nested `/* */` comments, and fuzzy matching (`u.em` → `u.email`).
-- **Three-Pane Interactive TUI (`mydb`)**: Built on `Terminal.Gui` v2 and `Terminal.Gui.Editor` with PostgreSQL `.xshd` syntax highlighting, collapsible schema tree (PK/FK/type markers + indexes), multi-tab SQL editor (dedicated per-tab connection preserving `search_path`, temp tables, and manual transactions), virtualized sortable results grid, and a toggleable vertical Cell Inspector with pretty-printed JSON/JSONB.
-- **Script- & Agent-Friendly CLI (`mydb-cli`)**: Shares `~/.config/mydb/profiles.json` and `history.jsonl`. Writes query/schema/completion data strictly to `stdout` and timing/warnings/errors to `stderr`, with exit code `3` for write-protection violations.
-- **Safety Guardrails**: Per-profile `readOnly` enforcement (both SQL classifier and PostgreSQL `READ ONLY` session/transaction), confirmation modal before `UPDATE`/`DELETE` without `WHERE`, `TRUNCATE`, or `DROP`, persistent connection/read-only header badges, and plaintext password rejection.
+### Multi-Dialect Provider Architecture
+- **PostgreSQL (`MyDb.Postgres`, Npgsql 11)**: Pooled `NpgsqlDataSource` for CLI and background introspection, dedicated per-tab connections preserving `search_path`, temp tables, and manual transactions, SSL/TLS modes, and PgBouncer toggle (`disablePooling` / `noResetOnClose`).
+- **SQLite (`MyDb.Sqlite`, `Microsoft.Data.Sqlite`)**: Supports local `.db` files and `:memory:` databases with `PRAGMA` introspection (tables, views, composite FKs, indexes, triggers, sampled JSON keys), `PRAGMA query_only = ON` read-only enforcement, manual transactions, lazy pagination, and `EXPLAIN QUERY PLAN` tree visualization.
+- **Pluggable Core (`IDatabaseProvider`, `ISchemaIntrospector`, `ITabSession`)**: Shared schema graph, completion engine, exporters, CLI, and TUI across dialects.
 
-## What It Is Not (v0.1.0 Scope)
+### Completion Engine v2 (`Ctrl+Space` or auto-trigger on `.` / JSON operators)
+Introspects database metadata into an immutable in-memory `SchemaSnapshot` graph with zero DB round-trips on keystrokes (`< 5 ms` on 200-table schemas):
+- **FK-Aware `JOIN` & `ON` Snippets**: Explicit outbound and inbound FKs emit complete snippets (`orders o ON o.user_id = u.id`), including composite multi-column FKs and collision-free short aliases (`order_items` → `oi`).
+- **Implicit Naming Fallback & History Boost**: Suggests naming-convention joins (`customer_id` → `customers.id`, `category_id` → `categories.id`) when explicit FKs are omitted, and boosts recently joined pairs from local `history.jsonl`.
+- **Derived Tables & Correlated Subqueries**: Infers projected columns and data types from `FROM (SELECT ...) sub` / nested subqueries (including `SELECT *` and `u.*`), links derived tables in `ON` clauses, and resolves outer aliases inside correlated `EXISTS` and scalar subqueries without sibling scope leakage.
+- **JSON / JSONB Key & Path Completion**: Completes nested keys across PostgreSQL `->`, `->>`, `#>`, `#>>` chains and SQLite `json_extract(col, '$.path')` from schema-sampled JSON columns and live query results.
+- **Built-In & User-Defined Function Signature Help**: Curated PostgreSQL & SQLite function catalog merged with introspected schema functions; displays live active-parameter and return-type hints in the TUI status bar (`ƒ date_trunc([field text], source timestamp|timestamptz) -> timestamptz`) and via `mydb-cli complete --signature`.
+- **Optional `postgres-language-server` LSP Bridge**: Native AOT-ready JSON-RPC 2.0 client powering `mydb-cli lint` and optional debounced live SQL diagnostics in the TUI (`enableLanguageServer: true`).
+- **Error-Tolerant PostgreSQL Lexer**: Handles CTEs, duplicate aliases, `$$`/`$tag$` dollar-quoting, nested `/* */` comments, and fuzzy matching (`u.em` → `u.email`).
 
-- **PostgreSQL only** (no MySQL, SQLite, or SQL Server yet).
-- **No ER diagrams, visual schema diff, inline grid editing, or ORM.**
-- **No built-in SSH tunneling or OS keychain shims** — reuses standard PostgreSQL `.pgpass` / `PGPASSFILE`, `PGPASSWORD`, `passwordEnv`, or interactive TUI password prompt.
-- **Zero telemetry.**
+> **macOS tip for `Ctrl+Space`**: If `Ctrl+Space` does not open the completion popup in your terminal, macOS's *"Select the previous input source"* shortcut may be intercepting it (disable it under **System Settings → Keyboard → Keyboard Shortcuts → Input Sources**). Dot-qualified (`u.`) and JSON-operator (`u.prefs ->> '`) auto-triggers still work automatically when `autoTriggerCompletion` is enabled.
+
+### Interactive Three-Pane TUI (`mydb`)
+- **Schema Explorer (`F2`, `F5`, `/`, `F10`)**: Collapsible tree with live `/` incremental filtering across schemas, tables, partitioned tables (`⊞`), views (`👁`), columns (`🔑` PK, `↗` FK, `?` nullable), indexes, triggers (`⚡`), functions/procedures (`ƒ`/`⚙`), enums (`◈`), and sequences (`#`). Press `F10` for quick actions (`Generate SELECT`, `CREATE TABLE` DDL summary, Copy qualified name).
+- **Multi-Tab SQL Editor (`F3`, `Ctrl+T`/`W`, `Ctrl+S`/`L`, `Ctrl+O`, `Ctrl+F`)**: Built on `Terminal.Gui` v2.6 + `Terminal.Gui.Editor` with PostgreSQL `.xshd` syntax highlighting, dedicated per-tab sessions, automatic workspace restoration (`workspace.json`), folder-backed Saved Queries (`~/.config/mydb/queries/*.sql`), Find & Replace, and `$VISUAL`/`$EDITOR` handoff.
+- **Execution, Transactions & Query Plans (`F9`/`Ctrl+Enter`, `Ctrl+K`, `Ctrl+N`, `F11`/`Alt+E`, `Alt+C`/`Alt+R`)**: Runs selection or statement at caret with server-side cancellation, DataGrip-style 500-row paging with `Ctrl+N` lazy streaming pagination (preserving active sort), live `[IN TX]` / `[TX ABORTED]` header badges with quick Commit/Rollback, and collapsible `EXPLAIN` / `EXPLAIN (ANALYZE, BUFFERS)` / SQLite `EXPLAIN QUERY PLAN` tree viewer.
+- **Results Grid, Cell Inspector & Streaming Export (`F4`, `F6`, `F7`, `Ctrl+C`/`Y`, `Ctrl+E`)**: Virtualized sortable grid (`F6` Asc/Desc/Natural, numeric-aware with `NULL`s last), toggleable vertical Cell Inspector (`F7`) with pretty-printed JSON/JSONB, clipboard copy as cell/JSON/CSV/`INSERT INTO` (`Ctrl+Y`), and O(1)-memory streaming export (`Ctrl+E`) of either the **full database result set** or loaded rows to **CSV, Excel (`.xlsx`), JSON, JSONL, or Markdown**.
+- **Profile Manager & Safety Guardrails (`Ctrl+P`)**: Add/Edit/Delete PostgreSQL & SQLite profiles with live **Test Connection**, ad-hoc Quick Connect, interactive password prompt with optional `~/.pgpass` (`0600`) storage, plaintext password rejection, per-profile `readOnly` enforcement, color-coded `[PG]`/`[SQLite]`/`[RO]` header badges, and destructive query confirmation (`UPDATE`/`DELETE` without `WHERE`, `TRUNCATE`, `DROP`) with **Cancel** focused by default.
+
+### Headless CLI (`mydb-cli`)
+- Shares `~/.config/mydb/profiles.json`, `settings.json`, and `history.jsonl` with `mydb`.
+- Strictly separates data (`stdout`) from timing/warnings/errors (`stderr`).
+- Native AOT-ready (`PublishAot=true`, zero reflection).
+- Exit codes: `0` success, `1` runtime/SQL error, `2` usage/config error, `3` write-protection blocked (`readOnly` profile or missing `--allow-write`).
+
+## Current Scope (`v0.3.0`) & Deferred Items
+
+- **Supported dialects**: PostgreSQL and SQLite (MySQL and SQL Server are not yet implemented).
+- **Deferred to v0.4.0+**: Built-in SSH tunneling, MCP server mode (`mydb-cli mcp`), safe PK-backed inline grid editing, ER diagrams, and visual schema diff.
+- **Zero telemetry**.
 
 ---
 
@@ -50,11 +70,12 @@ Pretty-printed JSON/JSONB inspection paired with a vertical record view for wide
 
 ```text
 src/
-├── MyDb.Core/        # Profiles, settings, JSONL history, SQL safety guard, CSV/JSON/JSONL/MD/Table exporters
-├── MyDb.Schema/      # Driver-free immutable SchemaSnapshot graph (O(1) table & inbound/outbound FK lookups)
-├── MyDb.Completion/  # Pure C# PG lexer, statement splitter, CTE/alias scope tracker, FK JOIN/ON ranker
-├── MyDb.Postgres/    # Npgsql 11 pooled executor, per-tab sessions, server-side cancellation, pg_catalog introspector
-├── MyDb.Cli/         # Headless executable (`mydb-cli`, System.CommandLine 3, AOT-ready)
+├── MyDb.Core/        # Provider interfaces/registry, profiles, settings, JSONL history, safety guard, streaming/XLSX exporters
+├── MyDb.Schema/      # Driver-free immutable SchemaSnapshot graph (O(1) table/FK lookups), DDL formatter, JsonPathExtractor
+├── MyDb.Completion/  # Pure C# lexer, scope/subquery/JSONB analyzer, FK JOIN ranker, function catalog, LSP JSON-RPC bridge
+├── MyDb.Postgres/    # Npgsql 11 provider: pooled executor, per-tab sessions, cancellation, pg_catalog introspector
+├── MyDb.Sqlite/      # Microsoft.Data.Sqlite provider: file/:memory: execution, PRAGMA introspector, EXPLAIN QUERY PLAN
+├── MyDb.Cli/         # Headless executable (`mydb-cli`, System.CommandLine 3, Native AOT-ready)
 └── MyDb.Tui/         # Interactive TUI (`mydb`, Terminal.Gui v2.6 + Terminal.Gui.Editor)
 ```
 
@@ -68,7 +89,7 @@ Configuration lives in `~/.config/mydb/` on Linux/macOS (`%APPDATA%\mydb\` on Wi
 
 ### `profiles.json`
 
-Never store plaintext passwords in `profiles.json` (any `password` field is rejected with a warning). Use `passwordEnv`, `PGPASSWORD`, or `~/.pgpass`.
+Never store plaintext passwords in `profiles.json` (any `password` field is rejected with a warning). Use `passwordEnv`, `PGPASSWORD`, or `~/.pgpass` (written with `0600` permissions when saved from the TUI).
 
 ```json
 {
@@ -76,6 +97,7 @@ Never store plaintext passwords in `profiles.json` (any `password` field is reje
   "profiles": [
     {
       "name": "local",
+      "dialect": "Postgres",
       "host": "127.0.0.1",
       "port": 5432,
       "database": "app_dev",
@@ -85,6 +107,7 @@ Never store plaintext passwords in `profiles.json` (any `password` field is reje
     },
     {
       "name": "prod-ro",
+      "dialect": "Postgres",
       "host": "db.example.internal",
       "port": 5432,
       "database": "app_prod",
@@ -93,6 +116,12 @@ Never store plaintext passwords in `profiles.json` (any `password` field is reje
       "passwordEnv": "APP_PROD_DB_PASSWORD",
       "readOnly": true,
       "badgeColor": "red"
+    },
+    {
+      "name": "local-sqlite",
+      "dialect": "Sqlite",
+      "database": "~/data/app.db",
+      "readOnly": false
     }
   ]
 }
@@ -102,39 +131,54 @@ Never store plaintext passwords in `profiles.json` (any `password` field is reje
 
 ```json
 {
-  "defaultMaxRows": 1000,
+  "defaultMaxRows": 500,
   "commandTimeoutSeconds": 30,
   "theme": "dark",
   "autoTriggerCompletion": true,
-  "inspectorVisible": false
+  "inspectorVisible": false,
+  "enableLanguageServer": false,
+  "languageServerCommand": null
 }
 ```
+
+To enable live LSP diagnostics, install `postgres-language-server` (or `postgrestools`) on your `PATH` (or set `languageServerCommand` / `MYDB_PGLS_PATH`) and set `"enableLanguageServer": true`.
 
 ---
 
 ## Headless CLI (`mydb-cli`)
 
 ```bash
-# List and validate connection profiles
+# List and validate connection profiles (PostgreSQL and SQLite)
 mydb-cli profiles list
 mydb-cli profiles validate
 
-# Execute inline SQL or pipe from stdin (data on stdout, timing on stderr)
+# Execute inline SQL or pipe from stdin (data on stdout, timing on stderr; default 500-row cap)
 mydb-cli query -p prod-ro "SELECT id, email FROM users LIMIT 10" --format jsonl | jq .
-cat report.sql | mydb-cli query -p local --format csv --out report.csv
+mydb-cli query -p local-sqlite "SELECT * FROM orders" --all --format table
+
+# Stream full database result set to CSV, Excel (.xlsx), JSON, JSONL, or Markdown
+# (format is inferred automatically from --out extension if --format is omitted)
+cat report.sql | mydb-cli query -p local --out report.csv
+cat report.sql | mydb-cli query -p local --out report.xlsx
 
 # Write protection (fails with exit code 3 on readOnly profiles or without --allow-write)
 mydb-cli query -p local "UPDATE users SET active = false WHERE id = 42" --allow-write
 
-# Inspect PostgreSQL query execution plan (estimated or ANALYZE + BUFFERS)
+# Inspect query execution plan (PostgreSQL EXPLAIN / ANALYZE+BUFFERS or SQLite EXPLAIN QUERY PLAN)
 mydb-cli explain -p local "SELECT * FROM users u JOIN orders o ON o.user_id = u.id" --analyze
+mydb-cli explain -p local-sqlite "SELECT * FROM orders WHERE user_id = 1"
 
-# Inspect PostgreSQL schema metadata
+# Inspect schema metadata
 mydb-cli schema -p local --format table
 mydb-cli schema -p local --table public.orders --format json
 
-# Debug the FK-aware completion engine headlessly
+# Run Completion Engine v2 headlessly (FK JOINs, derived tables, JSONB paths, function signatures)
 mydb-cli complete -p local --sql "SELECT * FROM users u JOIN " --cursor 27 --format json
+mydb-cli complete -p local --sql "SELECT date_trunc('day', " --signature
+mydb-cli complete --schema-file schema.json --sql "SELECT u.preferences ->> '" --format table
+
+# Lint PostgreSQL SQL via optional postgres-language-server JSON-RPC bridge
+mydb-cli lint "SELECT FROM users" --format table
 
 # Search local append-only query history
 mydb-cli history --profile local --search orders --limit 20
@@ -147,11 +191,11 @@ mydb-cli history --profile local --search orders --limit 20
 | Shortcut | Action |
 |---|---|
 | `Ctrl+Enter` / `F9` | Run selected SQL or statement at caret |
-| `Ctrl+K` | Cancel currently running query (server-side cancel) |
+| `Ctrl+K` | Cancel currently running query or streaming export |
 | `Ctrl+N` | Fetch next page of rows (lazy streaming pagination beyond cap) |
-| `F11` / `Alt+E` | Query Plan Visualizer: `EXPLAIN` (estimated) / `EXPLAIN (ANALYZE, BUFFERS)` |
+| `F11` / `Alt+E` | Query Plan Visualizer: `EXPLAIN` (estimated / SQLite query plan) / `EXPLAIN (ANALYZE, BUFFERS)` |
 | `Alt+C` / `Alt+R` | Quick `COMMIT` / `ROLLBACK` when active tab is in a transaction (`[IN TX]` / `[TX ABORTED]`) |
-| `Ctrl+Space` | Trigger FK-aware autocomplete popup (`Tab`/`Enter` accept, `Esc` dismiss) |
+| `Ctrl+Space` | Trigger Completion Engine v2 popup (`Tab`/`Enter` accept, `Esc` dismiss) |
 | `Ctrl+T` / `Ctrl+W` | New query tab / Close active tab |
 | `Ctrl+S` / `Ctrl+L` | Save active query to `~/.config/mydb/queries/*.sql` / Open saved query browser |
 | `Ctrl+F` | Find & Replace in active editor |
@@ -165,8 +209,8 @@ mydb-cli history --profile local --search orders --limit 20
 | `F7` | Toggle vertical Cell Inspector (pretty JSON/JSONB + vertical record view) |
 | `Ctrl+Y` | Copy selected cell or row as JSON, CSV, or `INSERT INTO ...` (`Ctrl+C` in grid copies cell) |
 | `Ctrl+R` | Searchable query history modal |
-| `Ctrl+E` | Export active results to CSV, JSON, JSONL, or Markdown |
-| `Ctrl+P` | Profile Manager (Add, Edit, Delete, Test Connection, Quick Connect) |
+| `Ctrl+E` | Export full database result set (or loaded rows) to CSV, XLSX, JSON, JSONL, or Markdown |
+| `Ctrl+P` | Profile Manager (Add/Edit/Delete PostgreSQL & SQLite profiles, Test Connection, Quick Connect) |
 | `F8` | Toggle dark / light theme preset |
 | `Ctrl+Q` | Quit (persists open tabs, SQL buffers, and pane layout to `workspace.json`) |
 
@@ -174,24 +218,74 @@ mydb-cli history --profile local --search orders --limit 20
 
 ## Building & Testing
 
-Requires [.NET 10 SDK](https://dotnet.microsoft.com/) (and Docker for PostgreSQL integration tests).
+### Prerequisites
+- [.NET 10 SDK](https://dotnet.microsoft.com/) (required)
+- **Docker** (optional — only needed for live PostgreSQL 17 Testcontainers integration tests)
+- **`postgres-language-server`** (optional — only needed for live `mydb-cli lint` / TUI LSP diagnostics; the LSP protocol itself is tested headlessly in-process)
+
+### 1. Build the Solution
 
 ```bash
-# Build everything
 dotnet build MyDb.sln
+```
 
-# Run all headless unit tests (Core, Completion, Postgres/CLI unit, TUI state)
+All projects build with `TreatWarningsAsErrors=true` and `AnalysisLevel=latest-recommended`.
+
+### 2. Run All Headless Unit & SQLite Tests (No Docker / No TTY Required)
+
+```bash
 dotnet test MyDb.sln --filter "Category!=Integration"
+```
 
-# Run real PostgreSQL Testcontainers integration tests
+This runs **162 headless tests** across all 5 test assemblies in under a second:
+
+| Test Project | What It Verifies |
+|---|---|
+| `tests/MyDb.Core.Tests` | Profile validation (PostgreSQL & SQLite), plaintext password rejection, `~/.pgpass` upsert/lookup (`0600`), `DatabaseProviderRegistry`, `JsonPathExtractor`, `SqlSafetyClassifier`, `ExplainPlanParser`, `SavedQueryStore`, `WorkspaceStore`, `ResultClipboardFormatter`, and CSV/XLSX/JSON/JSONL/Markdown streaming exporters. |
+| `tests/MyDb.Completion.Tests` | PostgreSQL lexer & statement splitter (`$$` dollar-quoting, nested comments), 200-table `< 5 ms` benchmark, FK `JOIN`/`ON` ranking, composite FKs, auto-aliasing, implicit naming joins, CTEs, derived tables, correlated subqueries, `jsonb`/`json` path completion (`->`, `->>`, `#>`, `#>>`, `json_extract`), function signature help, and full in-process LSP JSON-RPC handshake/diagnostics tests. |
+| `tests/MyDb.Sqlite.Tests` | Real SQLite database end-to-end tests: `PRAGMA` introspection (tables, views, FKs, indexes, triggers, sampled JSON keys), read-only enforcement, `EXPLAIN QUERY PLAN` parsing, manual transactions, lazy pagination, full streaming CSV export, FK/JSON completion on live SQLite snapshots, and `mydb-cli` CLI invocations. |
+| `tests/MyDb.Postgres.Tests` (unit) | Connection string & PgBouncer option builders, value formatting, transaction state transitions, and CLI exit-code `3` write-protection guardrails. |
+| `tests/MyDb.Tui.Tests` | Headless TUI state tests: numeric/NULL result sorting, wide 45-column grids, JSONB vertical Cell Inspector, Schema Explorer tree & live `/` filter, DDL summary formatter, PostgreSQL `.xshd` syntax highlighting, `$EDITOR` helper, and `SqlEditorCompletionProvider` (FK joins, JSONB auto-trigger, function signature help). |
+
+You can also run an individual test project directly:
+
+```bash
+dotnet test tests/MyDb.Completion.Tests/MyDb.Completion.Tests.csproj
+dotnet test tests/MyDb.Sqlite.Tests/MyDb.Sqlite.Tests.csproj
+dotnet test tests/MyDb.Core.Tests/MyDb.Core.Tests.csproj
+dotnet test tests/MyDb.Tui.Tests/MyDb.Tui.Tests.csproj
+```
+
+### 3. Run Live PostgreSQL 17 Integration Tests (Requires Docker)
+
+Uses `Testcontainers.PostgreSql` to spin up a disposable PostgreSQL 17 container and test real `pg_catalog` introspection, streaming queries, cancellation, transactions, `EXPLAIN (ANALYZE, BUFFERS)`, and `mydb-cli`:
+
+```bash
 dotnet test tests/MyDb.Postgres.Tests/MyDb.Postgres.Tests.csproj --filter "Category=Integration"
+```
 
-# Launch interactive TUI
+### 4. Verify Native AOT Publish (`mydb-cli`)
+
+```bash
+dotnet publish src/MyDb.Cli/MyDb.Cli.csproj -c Release -p:PublishAot=true -o ./artifacts/mydb-cli-aot
+./artifacts/mydb-cli-aot/mydb-cli --help
+```
+
+### 5. Interactive Manual Smoke Testing (TUI & CLI)
+
+```bash
+# Launch interactive TUI (press Ctrl+P -> Quick Connect -> check SQLite -> ":memory:" to test without any DB server!)
+dotnet run --project src/MyDb.Tui
+
+# Or launch directly into a configured profile
 dotnet run --project src/MyDb.Tui -- -p local
 
-# Run headless CLI
+# Test CLI commands directly
 dotnet run --project src/MyDb.Cli -- --help
+dotnet run --project src/MyDb.Cli -- profiles list
 ```
+
+If you have a local PostgreSQL instance, you can also load the bundled sample database in [resources/northwind.sql](resources/northwind.sql) to explore FK-aware `JOIN` completion, `EXPLAIN` plans, and exports interactively.
 
 ## License
 

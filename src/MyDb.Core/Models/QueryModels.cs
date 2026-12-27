@@ -7,9 +7,20 @@ public sealed record ColumnMetadata(
     bool IsNumeric = false);
 
 public sealed record QueryExecutionOptions(
-    int MaxRows = 1000,
+    int MaxRows = QueryExecutionOptions.DefaultPageSize,
     int CommandTimeoutSeconds = 30,
-    bool ReadOnly = false);
+    bool ReadOnly = false)
+{
+    /// <summary>
+    /// Default DataGrip-style page size fetched per query/page in interactive views.
+    /// </summary>
+    public const int DefaultPageSize = 500;
+}
+
+public sealed record StreamedQuerySummary(
+    IReadOnlyList<ColumnMetadata> Columns,
+    long RowCount,
+    long ElapsedMs);
 
 public sealed record QueryResult
 {
@@ -33,12 +44,29 @@ public sealed record QueryHistoryEntry
     public string? Error { get; init; }
 }
 
+public enum SessionTransactionState
+{
+    Disconnected,
+    Idle,
+    InTransaction,
+    Aborted,
+}
+
 public interface IQueryExecutor
 {
     Task<QueryResult> ExecuteAsync(
         ConnectionProfile profile,
         string sql,
         QueryExecutionOptions options,
+        string? passwordOverride = null,
+        CancellationToken cancellationToken = default);
+
+    Task<StreamedQuerySummary> ExecuteStreamingAsync(
+        ConnectionProfile profile,
+        string sql,
+        QueryExecutionOptions options,
+        Action<IReadOnlyList<ColumnMetadata>> onColumns,
+        Action<string?[]> onRow,
         string? passwordOverride = null,
         CancellationToken cancellationToken = default);
 }

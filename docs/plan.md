@@ -16,9 +16,9 @@ Target DataGrip's **80/20 daily querying loop** (schema explorer, multi-tab SQL 
 | **Schema Explorer** | Collapsible tree: schemas → tables, views, columns (with PK/FK/type markers), indexes. Background refresh (`F5`). | Functions, triggers, enums, partitions, sequences; inline DDL editing; visual schema diff; ER diagrams. |
 | **SQL Editor** | Multi-tab editor (`Terminal.Gui.Editor`) with PostgreSQL `.xshd` syntax highlighting, undo/redo, selection, clipboard, search/replace, and `$EDITOR` handoff. | Split editor panes; SQL formatter/linter; refactoring/rename; snippets library; saved query folders. |
 | **Autocomplete** | Pure C# engine: keywords, schemas, tables, views, columns, aliases, CTEs, and FK-ranked `JOIN ... ON ...` snippets with auto-aliasing, naming-convention fallback, history boost, and fuzzy matching. | Correlated subquery inference; `jsonb` path completion; function signature help; `EXPLAIN`-backed type checking. |
-| **Execution & Safety** | Run statement at caret or selection (`Ctrl+Enter` / `F9`); cancel running query (`Ctrl+K`); configurable row cap (default 1,000); elapsed time & row count; per-profile `readOnly` enforcement; confirmation modal on destructive `UPDATE`/`DELETE` without `WHERE`, `TRUNCATE`, or `DROP`. | Inline cell editing; explicit transaction toolbar; query plan visualizer; multiple parallel result tabs per query. |
-| **Results & Export** | Virtualized grid, client-side column sorting on fetched rows, distinct `NULL` rendering, toggleable vertical cell inspector (pretty-printed JSON/JSONB and long text). Export to CSV and JSON. | Excel/Parquet export; copy-as-INSERT; pinned columns; server-side cursor pagination beyond cap. |
-| **Headless CLI** | Shared profiles; `query`, `schema`, `profiles`, `history`, and `complete` commands; stdin piping; `--format table\|json\|jsonl\|csv\|markdown`; strict stdout/stderr separation. | MCP server wrapper; interactive REPL mode. |
+| **Execution & Safety** | Run statement at caret or selection (`Ctrl+Enter` / `F9`); cancel running query (`Ctrl+K`); configurable row cap (default 500, DataGrip-style) with lazy `Ctrl+N` pagination; elapsed time & row count; per-profile `readOnly` enforcement; confirmation modal on destructive `UPDATE`/`DELETE` without `WHERE`, `TRUNCATE`, or `DROP`. | Inline cell editing; explicit transaction toolbar; query plan visualizer; multiple parallel result tabs per query. |
+| **Results & Export** | Virtualized grid, client-side column sorting on fetched rows, distinct `NULL` rendering, toggleable vertical cell inspector (pretty-printed JSON/JSONB and long text). Streaming full-result-set export (all DB rows, not capped at 500) to CSV, XLSX, JSON, JSONL, and Markdown. | Parquet export; pinned columns. |
+| **Headless CLI** | Shared profiles; `query`, `schema`, `profiles`, `history`, and `complete` commands; stdin piping; `--format table\|json\|jsonl\|csv\|markdown\|xlsx`; `--out` full-result streaming export; strict stdout/stderr separation. | MCP server wrapper; interactive REPL mode. |
 | **Config & Telemetry** | Plain JSON under `~/.config/mydb/` (`%APPDATA%\mydb\` on Windows, override via `MYDB_CONFIG_DIR`); append-only `history.jsonl`; dark/light presets; zero telemetry. | Cloud sync; plugin system; custom user theme authoring. |
 
 ---
@@ -73,7 +73,7 @@ my-data-tui/
 
 - **`profiles.json`**: Human-editable, dotfile-safe connection profiles. Never persists plaintext passwords; loading a profile containing a plaintext `password` field logs a warning and rejects the plaintext field.
   - Password resolution precedence: explicit prompt/runtime override → `passwordEnv` env var → `PGPASSWORD` env var → `.pgpass` / `PGPASSFILE` (handled natively by Npgsql).
-- **`settings.json`**: `defaultMaxRows` (1000), `commandTimeoutSeconds` (30), `theme` (`"dark"` | `"light"`), `autoTriggerCompletion` (`true`), `inspectorVisible` (`false`).
+- **`settings.json`**: `defaultMaxRows` (500, matching DataGrip), `commandTimeoutSeconds` (30), `theme` (`"dark"` | `"light"`), `autoTriggerCompletion` (`true`), `inspectorVisible` (`false`).
 - **`history.jsonl`**: Append-only JSON Lines (`timestamp`, `profile`, `database`, `sql`, `elapsedMs`, `rows`, `ok`, `error`). Easy to grep, zero native SQLite dependency.
 
 ### 3.2 Connection & Threading Model
@@ -112,6 +112,7 @@ mydb-cli profiles validate
 
 mydb-cli query -p prod-ro "SELECT id, email FROM users LIMIT 10" --format jsonl
 cat report.sql | mydb-cli query -p local --format csv --out report.csv
+cat report.sql | mydb-cli query -p local --format xlsx --out report.xlsx
 mydb-cli query -p local "UPDATE users SET active = false WHERE id = 42" --allow-write
 
 mydb-cli schema -p local [--schema public] [--table public.orders] --format json|table
@@ -146,23 +147,24 @@ Enforcement:
 | **M4** | Polish, Guardrails, Docs & Release CI | **Done** | `Ctrl+R` history search, `Ctrl+E` export dialog, `Ctrl+O` `$EDITOR` handoff, read-only/prod badges, `F8` dark/light toggle, `README.md` with live screenshots, tag-triggered `.github/workflows/release.yml`. |
 | **M5** | Dogfooding Polish & Release Distribution | **Done** | `WorkspaceStore` (`workspace.json` tab/caret/pane/profile restore), Schema Explorer `/` live filter + `F10` quick actions & `CREATE TABLE` DDL summary (`DdlSummaryFormatter`), `Ctrl+Y`/`Ctrl+C` clipboard & Copy-as-`INSERT` (`ResultClipboardFormatter`), in-app Profile Manager + live `Test Connection`, verified 13 MB Native AOT `mydb-cli`, `dotnet tool` pack, and Homebrew formula template (`packaging/homebrew/mydb.rb`). |
 | **M6** | Power Querying & Deep PostgreSQL | **Done** | Per-tab transaction state badge (`IDLE` / `IN TX` / `TX ABORTED`) with `Alt+C` Commit / `Alt+R` Rollback, collapsible `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` visualizer (`F11` / `Alt+E` + `mydb-cli explain`), lazy streaming pagination (`Ctrl+N` Fetch Next Page preserving sort), folder-backed Saved Queries (`~/.config/mydb/queries/*.sql`, `Ctrl+L`/`Ctrl+S`), and expanded `pg_catalog` introspection (functions/procedures, enums, sequences, triggers, partitioned tables). |
+| **M7** | Completion v2 & Multi-Dialect Foundations (`v0.3.0`) | **Done** | Pluggable `IDatabaseProvider` / `ISchemaIntrospector` / `ITabSession` + `DatabaseProviderRegistry` in `MyDb.Core`, full `MyDb.Sqlite` dialect provider (`Microsoft.Data.Sqlite`: schema/FK/index/trigger/JSON introspection, `EXPLAIN QUERY PLAN`, transactions, streaming pagination/export, CLI & TUI profile support), Completion Engine v2 (derived tables `FROM (SELECT ...) sub`, correlated subqueries, `jsonb`/`json` path completion for `->`/`->>`/`#>`/`#>>` & `json_extract`, built-in & schema function signature help), and optional `postgres-language-server` LSP JSON-RPC bridge (`mydb-cli lint` + live TUI diagnostics). |
 
-> **Total verified**: 132/132 headless unit tests + 9/9 live PostgreSQL 17 integration tests (141 total) passing with 0 warnings; `mydb-cli` Native AOT publish verified.
+> **Total verified**: 162/162 headless unit & SQLite tests + 9/9 live PostgreSQL 17 integration tests passing with 0 warnings; `mydb-cli` Native AOT publish verified.
 
 ---
 
-## 5. What's Next — Post-v0.2.0 Roadmap (M7–M8)
+## 5. What's Next — Post-v0.3.0 Roadmap (M8)
 
-### Phase 7 (M7 — v0.3.0): Completion v2 & Multi-Dialect Foundations *(Recommended Next)*
-- [ ] **Provider abstraction**: Extract `IDatabaseProvider` and `ISchemaIntrospector` interfaces into `MyDb.Core` so `MyDb.Postgres` becomes one pluggable provider.
-- [ ] **Second & third dialects**: Add `MyDb.Sqlite` (`Microsoft.Data.Sqlite`) and/or `MyDb.SqlServer` (`Microsoft.Data.SqlClient`), reusing the entire schema graph, completion engine, TUI, and CLI.
-- [ ] **Completion Engine v2**:
+### Phase 7 (M7 — v0.3.0): Completion v2 & Multi-Dialect Foundations *(Completed)*
+- [x] **Provider abstraction**: Extract `IDatabaseProvider`, `ISchemaIntrospector`, `ITabSession`, and `DatabaseProviderRegistry` into `MyDb.Core` so `MyDb.Postgres` becomes one pluggable provider.
+- [x] **Second dialect (`MyDb.Sqlite`)**: Added `MyDb.Sqlite` (`Microsoft.Data.Sqlite`) reusing the entire schema graph, completion engine, TUI, and CLI (SQL Server `MyDb.SqlServer` remains an easy future provider on the same interface).
+- [x] **Completion Engine v2**:
   - Derived-table (`FROM (SELECT ...) sub`) and correlated subquery column inference.
-  - `jsonb` key/path completion (`->`, `->>`, `#>`) from sampled or typed schemas.
-  - Built-in PostgreSQL function signature help & return-type hints.
-  - Optional `postgres-language-server` JSON-RPC bridge for live SQL diagnostics/linting.
+  - `jsonb`/`json` key/path completion (`->`, `->>`, `#>`, `#>>`, `json_extract`) from sampled or typed schemas and live observed query results.
+  - Built-in PostgreSQL & SQLite function catalog with live signature help & return-type hints (`SqlCompletionEngine.GetSignatureHelp`, `mydb-cli complete --signature`, TUI status bar hints).
+  - Optional `postgres-language-server` JSON-RPC bridge (`PostgresLanguageServerClient`, `mydb-cli lint`, optional live TUI diagnostics).
 
-### Phase 8 (M8 — v0.4.0): Connectivity, Safe Editing & Agent Ecosystem
+### Phase 8 (M8 — v0.4.0): Connectivity, Safe Editing & Agent Ecosystem *(Recommended Next)*
 - [ ] **Built-in SSH tunneling**: Optional bastion/jump-host port forwarding configured directly in `profiles.json`.
 - [ ] **MCP server mode (`mydb-cli mcp`)**: Expose read-only `query` and `schema` tools over stdio MCP for AI coding agents using the same profiles and write-protection guardrails.
 - [ ] **Safe PK-backed inline cell editing**: Edit cells in the results grid with a staged diff preview modal showing the exact `UPDATE ... WHERE pk = ...` SQL before committing.

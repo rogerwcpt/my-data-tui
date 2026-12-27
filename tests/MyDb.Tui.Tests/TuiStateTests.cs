@@ -324,4 +324,31 @@ public sealed class TuiStateTests
         SchemaTreeNode enumsFolder = filtered.GetChildren(fRoot).Single(c => c.Kind == SchemaNodeKind.EnumsFolder);
         Assert.Single(filtered.GetChildren(enumsFolder));
     }
+
+    [Fact]
+    public void SqlEditorCompletionProvider_AutoTriggersJsonbPathsAndProvidesSignatureHelp()
+    {
+        TableInfo users = new("public", "users", RelationKind.Table,
+        [
+            new ColumnInfo("id", "bigint", false, true, null, 1),
+            new ColumnInfo("preferences", "jsonb", true, false, null, 2, JsonPaths: ["theme", "notifications.email"]),
+        ], []);
+        SchemaSnapshot snap = new("app", DateTimeOffset.UtcNow, ["public"], [users], []);
+
+        SqlEditorCompletionProvider provider = new(() => snap);
+
+        // Auto-trigger (without Ctrl+Space) works after JSONB operator quote
+        string sql = "SELECT u.preferences ->> '";
+        TextDocument doc = new(sql + "' FROM users u");
+        IReadOnlyList<EditorCompletionItem> items = provider.GetCompletions(doc, sql.Length, string.Empty);
+
+        Assert.Contains(items, i => i.Label.Contains("[JSON]", StringComparison.Ordinal) && i.InsertText == "theme");
+
+        // Function signature help
+        TextDocument sigDoc = new("SELECT date_trunc('day', u.id) FROM users u");
+        var sig = provider.GetSignatureHelp(sigDoc, sigDoc.Text.IndexOf("u.id", StringComparison.Ordinal));
+        Assert.NotNull(sig);
+        Assert.Equal("date_trunc", sig!.FunctionName);
+        Assert.Equal(1, sig.ActiveParameterIndex);
+    }
 }

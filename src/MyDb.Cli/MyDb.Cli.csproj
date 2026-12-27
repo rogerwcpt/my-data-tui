@@ -6,14 +6,15 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>mydb-cli</ToolCommandName>
     <PackageId>MyDb.Cli</PackageId>
-    <Version>0.2.0</Version>
-    <Description>Headless PostgreSQL CLI with FK-aware JOIN completion sharing profiles with mydb TUI.</Description>
+    <Version>0.3.0</Version>
+    <Description>Headless multi-dialect SQL CLI (PostgreSQL &amp; SQLite) with FK-aware JOIN completion sharing profiles with mydb TUI.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <RepositoryUrl>https://github.com/rogerwcpt/my-data-tui</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\MyDb.Core\MyDb.Core.csproj" />
     <ProjectReference Include="..\MyDb.Postgres\MyDb.Postgres.csproj" />
+    <ProjectReference Include="..\MyDb.Sqlite\MyDb.Sqlite.csproj" />
     <ProjectReference Include="..\MyDb.Schema\MyDb.Schema.csproj" />
     <ProjectReference Include="..\MyDb.Completion\MyDb.Completion.csproj" />
   </ItemGroup>
