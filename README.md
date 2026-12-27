@@ -6,12 +6,16 @@ A fast, open-source .NET terminal database client (`mydb`) and companion headles
 
 ## Screenshots
 
+Captured live against the bundled **Northwind** database on PostgreSQL 17 (`14` relations, `13` FKs).
+
 ### FK-Aware `JOIN` Autocompletion (`Ctrl+Space`)
-Expanded Schema Explorer (`🔑` PK, `↗` FK, `?` nullable, indexes) with the floating completion popover ranking explicit FK `JOIN ... ON ...` snippets first.
+Expanded Schema Explorer (`🔑` PK, `↗` FK, indexes, `/` live filter) with the floating completion popover ranking all 4 explicit Northwind FK `JOIN ... ON ...` snippets first.
 
 ![FK-Aware JOIN Autocompletion](docs/screenshots/01-fk-join-autocomplete.png)
 
-### Live Query Execution & Virtualized Results Grid (`F9`)
+### Live Multi-Table JOIN & Paged Results Grid (`F9`)
+500-row paged streaming with `(+more: Ctrl+N)` indicator across Northwind's 2,155-row `order_details` join.
+
 ![Live Query Execution and Results Grid](docs/screenshots/02-join-results.png)
 
 ### Vertical `jsonb` Cell Inspector (`F7`)
@@ -19,10 +23,20 @@ Pretty-printed JSON/JSONB inspection paired with a vertical record view for wide
 
 ![Vertical JSONB Cell Inspector](docs/screenshots/03-json-inspector.png)
 
+### Full Result Set Streaming Export (`Ctrl+E`)
+Stream the entire database result set (or loaded rows) in O(1) memory to CSV, Excel (`.xlsx`), JSON, JSONL, or Markdown.
+
+![Full Result Set Streaming Export](docs/screenshots/04-export-modal.png)
+
+### Query Plan Visualizer (`F11` / `Alt+E`)
+Collapsible `EXPLAIN (ANALYZE, BUFFERS)` execution tree with actual timings, cost percentages, and node details.
+
+![Query Plan Visualizer](docs/screenshots/05-explain-visualizer.png)
+
 ### Multi-Tab Editor & Destructive Query Guardrail
 `UPDATE`/`DELETE` without a `WHERE` clause, `TRUNCATE`, and `DROP` require explicit confirmation with **Cancel** focused by default.
 
-![Destructive Query Guardrail Modal](docs/screenshots/04-destructive-guardrail.png)
+![Destructive Query Guardrail Modal](docs/screenshots/06-destructive-guardrail.png)
 
 ---
 

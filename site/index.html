@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>mydb — Fast Multi-Dialect SQL TUI &amp; Headless CLI (PostgreSQL &amp; SQLite)</title>
+  <meta name="description" content="A fast, open-source .NET 10 terminal database client (mydb) and Native AOT CLI (mydb-cli) for PostgreSQL &amp; SQLite with lock-free FK-aware JOIN completion, JSONB inspector, EXPLAIN visualizer, and full streaming Excel/CSV export." />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a href="#top" class="brand" aria-label="mydb home">
+        <span class="brand-mark" aria-hidden="true">&gt;_</span>
+        <span class="brand-name">mydb</span>
+        <span class="version-pill">v0.3.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#showcase">Screenshots</a>
+        <a href="#features">Features</a>
+        <a href="#export">Streaming Export</a>
+        <a href="#cli">CLI</a>
+        <a href="#shortcuts">Shortcuts</a>
+        <a href="#quickstart">Quick Start</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button" title="Toggle theme (F8 in mydb)" aria-label="Toggle dark or light theme">
+          <span class="theme-icon" aria-hidden="true">☀</span>
+          <span class="theme-label">Light</span>
+        </button>
+        <a class="btn btn-sm btn-ghost" href="https://github.com/rogerwcpt/my-data-tui" target="_blank" rel="noopener noreferrer">
+          GitHub ↗
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <div class="eyebrow">
+            <span class="dot-live" aria-hidden="true"></span>
+            PostgreSQL 17 &amp; SQLite · .NET 10 · Native AOT CLI · Zero Telemetry
+          </div>
+          <h1>
+            DataGrip's daily SQL loop —<br />
+            <span class="gradient-text">right inside your terminal.</span>
+          </h1>
+          <p class="hero-sub">
+            <strong>mydb</strong> is an open-source interactive TUI and companion headless CLI (<code>mydb-cli</code>)
+            built around lock-free, foreign-key-aware <code>JOIN ... ON ...</code> autocompletion,
+            derived-table &amp; <code>jsonb</code> intelligence, O(1)-memory streaming CSV &amp; Excel (<code>.xlsx</code>) export,
+            and production-safe guardrails.
+          </p>
+
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#quickstart">Get Started</a>
+            <a class="btn btn-secondary" href="#showcase">Explore Screenshots</a>
+            <a class="btn btn-ghost" href="https://github.com/rogerwcpt/my-data-tui" target="_blank" rel="noopener noreferrer">Star on GitHub ↗</a>
+          </div>
+
+          <div class="quick-cmd" aria-label="Quick launch command">
+            <span class="prompt">$</span>
+            <code id="hero-cmd">dotnet run --project src/MyDb.Tui -- -p northwind</code>
+            <button class="copy-btn" type="button" data-copy-target="hero-cmd" aria-label="Copy launch command">Copy</button>
+          </div>
+        </div>
+
+        <!-- Metrics strip -->
+        <div class="metrics-bar" role="list">
+          <div class="metric" role="listitem">
+            <div class="metric-value">&lt; 5 ms</div>
+            <div class="metric-label">FK-aware completion on 200-table schemas (0 DB round-trips)</div>
+          </div>
+          <div class="metric" role="listitem">
+            <div class="metric-value">O(1) RAM</div>
+            <div class="metric-label">Full-result-set streaming export to CSV, Excel (.xlsx), JSON, JSONL</div>
+          </div>
+          <div class="metric" role="listitem">
+            <div class="metric-value">PG + SQLite</div>
+            <div class="metric-label">Pluggable dialect providers sharing one TUI, CLI &amp; profile store</div>
+          </div>
+          <div class="metric" role="listitem">
+            <div class="metric-value">162 Tests</div>
+            <div class="metric-label">Headless unit, SQLite &amp; PG 17 Testcontainers + Native AOT CLI</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Northwind Screenshot Showcase -->
+    <section id="showcase" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag">Live on PostgreSQL 17 · Northwind DB</span>
+          <h2>See every workflow in action</h2>
+          <p>Real terminal captures from <code>mydb v0.3.0</code> connected to the 14-table Northwind database (13 foreign keys, 2,155 order line items). Click any screenshot to zoom.</p>
+        </div>
+
+        <div class="showcase-tabs" role="tablist" aria-label="Product screenshots">
+          <button class="shot-tab is-active" role="tab" aria-selected="true" data-shot="0">
+            <span class="tab-kbd">Ctrl+Space</span> FK JOIN Completion
+          </button>
+          <button class="shot-tab" role="tab" aria-selected="false" data-shot="1">
+            <span class="tab-kbd">F9</span> Paged Results Grid
+          </button>
+          <button class="shot-tab" role="tab" aria-selected="false" data-shot="2">
+            <span class="tab-kbd">F7</span> JSONB Inspector
+          </button>
+          <button class="shot-tab" role="tab" aria-selected="false" data-shot="3">
+            <span class="tab-kbd">Ctrl+E</span> Streaming Excel / CSV Export
+          </button>
+          <button class="shot-tab" role="tab" aria-selected="false" data-shot="4">
+            <span class="tab-kbd">Alt+E</span> EXPLAIN Visualizer
+          </button>
+          <button class="shot-tab" role="tab" aria-selected="false" data-shot="5">
+            <span class="tab-kbd">Guard</span> Destructive Modal
+          </button>
+        </div>
+
+        <div class="showcase-stage">
+          <div class="shot-meta">
+            <div>
+              <h3 id="shot-title">FK-Aware JOIN Autocompletion (Ctrl+Space)</h3>
+              <p id="shot-desc">Typing <code>FROM orders o JOIN</code> immediately ranks all 4 explicit Northwind foreign-key joins first — complete with collision-free aliases and <code>ON</code> conditions — alongside the expanded Schema Explorer.</p>
+            </div>
+            <button id="shot-zoom-btn" class="btn btn-sm btn-secondary" type="button">Full Size ⤢</button>
+          </div>
+          <button id="shot-frame-btn" class="shot-frame" type="button" aria-label="Open screenshot in full-size lightbox">
+            <img
+              id="shot-img"
+              src="assets/screenshots/01-fk-join-autocomplete.png"
+              alt="mydb TUI showing FK-aware JOIN autocompletion popup on Northwind PostgreSQL 17 database"
+              width="2232"
+              height="1290"
+            />
+          </button>
+        </div>
+
+        <div class="shot-thumbs" aria-label="All screenshots">
+          <button class="thumb is-active" type="button" data-shot="0">
+            <img src="assets/screenshots/01-fk-join-autocomplete.png" alt="FK-aware JOIN autocompletion" loading="lazy" />
+            <span>1. FK JOIN Autocomplete</span>
+          </button>
+          <button class="thumb" type="button" data-shot="1">
+            <img src="assets/screenshots/02-join-results.png" alt="Multi-table JOIN paged results" loading="lazy" />
+            <span>2. Paged Results Grid</span>
+          </button>
+          <button class="thumb" type="button" data-shot="2">
+            <img src="assets/screenshots/03-json-inspector.png" alt="Vertical JSONB Cell Inspector" loading="lazy" />
+            <span>3. JSONB Cell Inspector</span>
+          </button>
+          <button class="thumb" type="button" data-shot="3">
+            <img src="assets/screenshots/04-export-modal.png" alt="Full Result Set Streaming Export Modal" loading="lazy" />
+            <span>4. Excel &amp; CSV Export</span>
+          </button>
+          <button class="thumb" type="button" data-shot="4">
+            <img src="assets/screenshots/05-explain-visualizer.png" alt="PostgreSQL EXPLAIN ANALYZE Visualizer" loading="lazy" />
+            <span>5. EXPLAIN Visualizer</span>
+          </button>
+          <button class="thumb" type="button" data-shot="5">
+            <img src="assets/screenshots/06-destructive-guardrail.png" alt="Destructive query guardrail modal" loading="lazy" />
+            <span>6. Destructive Guardrail</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Features Grid -->
+    <section id="features" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag">Engineered for Speed &amp; Safety</span>
+          <h2>Everything you use every day — zero bloat</h2>
+          <p>Cleanly split between UI-free core libraries and a responsive <code>Terminal.Gui v2</code> workspace.</p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card feature-card-wide">
+            <div class="feature-icon">⚡</div>
+            <h3>Completion Engine v2 — Sub-5 ms, Zero DB Round-Trips</h3>
+            <p>
+              Introspects <code>pg_catalog</code> in 3 bulk queries (or SQLite <code>PRAGMA</code> metadata) into an immutable
+              in-memory <code>SchemaSnapshot</code> graph with O(1) inbound/outbound FK adjacency lookups.
+            </p>
+            <ul class="feature-list">
+              <li><strong>FK-ranked <code>JOIN ... ON ...</code></strong> snippets (composite FKs + smart short aliases like <code>order_details</code> → <code>od</code>)</li>
+              <li><strong>Derived tables &amp; correlated subqueries</strong> (<code>FROM (SELECT ...) sub</code>, nested <code>SELECT *</code>, outer <code>EXISTS</code> visibility)</li>
+              <li><strong><code>jsonb</code> / JSON path completion</strong> across <code>-&gt;</code>, <code>-&gt;&gt;</code>, <code>#&gt;</code>, <code>#&gt;&gt;</code>, and SQLite <code>json_extract</code></li>
+              <li><strong>Built-in &amp; UDF signature help</strong> in the status bar + optional <code>postgres-language-server</code> LSP diagnostics</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">📊</div>
+            <h3>Full-Set Streaming Export (CSV, Excel .xlsx, JSON)</h3>
+            <p>
+              Export the <strong>entire database result set</strong> — not just the 500 preview rows — directly from a parked
+              server cursor or unlimited stream in O(1) memory, with live row progress and <code>Ctrl+K</code> cancel.
+            </p>
+            <ul class="feature-list">
+              <li>Zero-dependency OpenXML <strong>Excel (<code>.xlsx</code>)</strong> writer</li>
+              <li>CSV, JSON, JSONL, and Markdown formats</li>
+              <li>Auto-infers format from <code>--out</code> extension in CLI</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">🔌</div>
+            <h3>Multi-Dialect: PostgreSQL &amp; SQLite</h3>
+            <p>
+              Pluggable <code>IDatabaseProvider</code>, <code>ISchemaIntrospector</code>, and <code>ITabSession</code> contracts
+              let PostgreSQL 17 and local/in-memory SQLite share the exact same editor, tree, grid, and CLI.
+            </p>
+            <ul class="feature-list">
+              <li>Per-tab dedicated connections (temp tables, <code>search_path</code>, manual TX)</li>
+              <li>PgBouncer mode, SSL/TLS, and <code>~/.pgpass</code> (<code>0600</code>) persistence</li>
+              <li>Instant SQLite <code>:memory:</code> or <code>.db</code> Quick Connect</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">🌲</div>
+            <h3>Deep Schema Explorer &amp; DDL Summary</h3>
+            <p>
+              Browse schemas, tables, partitioned tables, views, columns (<code>🔑</code> PK, <code>↗</code> FK, <code>?</code> nullable),
+              indexes, triggers, functions/procedures, enums, and sequences.
+            </p>
+            <ul class="feature-list">
+              <li>Press <code>/</code> for live incremental tree filtering</li>
+              <li>Press <code>F10</code> to generate <code>SELECT</code> or inspect <code>CREATE TABLE</code> DDL</li>
+              <li>Background refresh (<code>F5</code>) never blocks running tabs</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">🧭</div>
+            <h3>EXPLAIN Visualizer, Paging &amp; Transactions</h3>
+            <p>
+              Inspect query plans interactively with <code>F11</code> (<code>EXPLAIN</code> / SQLite <code>EXPLAIN QUERY PLAN</code>)
+              or <code>Alt+E</code> (<code>EXPLAIN (ANALYZE, BUFFERS)</code>) with bottleneck &amp; skew badges.
+            </p>
+            <ul class="feature-list">
+              <li>Lazy <code>Ctrl+N</code> streaming pagination preserving column sort</li>
+              <li>Live <code>[IN TX]</code> / <code>[TX ABORTED]</code> badges + <code>Alt+C</code> / <code>Alt+R</code></li>
+              <li>Saved Queries (<code>Ctrl+S</code>/<code>L</code>) &amp; automatic workspace restore</li>
+            </ul>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon">🛡️</div>
+            <h3>Production Safety Guardrails</h3>
+            <p>
+              Built so connecting to production read replicas or staging databases feels calm and predictable.
+            </p>
+            <ul class="feature-list">
+              <li><code>readOnly</code> enforced in classifier + <code>READ ONLY</code> / <code>PRAGMA query_only</code></li>
+              <li>Destructive modal on <code>DELETE</code>/<code>UPDATE</code> without <code>WHERE</code>, <code>TRUNCATE</code>, <code>DROP</code> (<strong>Cancel</strong> default)</li>
+              <li>Plaintext passwords in <code>profiles.json</code> rejected automatically</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Streaming Export Spotlight -->
+    <section id="export" class="section">
+      <div class="container export-split">
+        <div class="export-copy">
+          <span class="section-tag">New · Streaming Export Engine</span>
+          <h2>Export 100k+ rows to Excel or CSV without blowing up RAM</h2>
+          <p>
+            Interactive browsing caps initial pages at 500 rows for instant feedback — but when you hit
+            <kbd>Ctrl+E</kbd> (or pass <code>--out</code> in <code>mydb-cli</code>), <strong>mydb</strong> streams
+            every remaining row straight from the database cursor into your file.
+          </p>
+          <div class="export-points">
+            <div class="export-point">
+              <span class="check">✓</span>
+              <div>
+                <strong>Full result set or loaded rows</strong>
+                <p>Drains the parked server reader first without re-running your query, or safely re-streams read-only SQL when exporting a second format. Never silently re-runs writes.</p>
+              </div>
+            </div>
+            <div class="export-point">
+              <span class="check">✓</span>
+              <div>
+                <strong>Native Excel (<code>.xlsx</code>) + 4 text formats</strong>
+                <p>Built-in OpenXML <code>XlsxWorkbookWriter</code> with typed numeric columns, plus RFC-4180 CSV, pretty JSON, JSONL, and Markdown tables.</p>
+              </div>
+            </div>
+            <div class="export-point">
+              <span class="check">✓</span>
+              <div>
+                <strong>Cancellable &amp; atomic cleanup</strong>
+                <p>Live row counter in the header bar; press <kbd>Ctrl+K</kbd> anytime to cancel cleanly and remove partial files.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="export-visual">
+          <button class="shot-frame shot-frame-compact" type="button" data-open-shot="3" aria-label="Zoom Streaming Export modal screenshot">
+            <img
+              src="assets/screenshots/04-export-modal.png"
+              alt="mydb Export Results dialog showing Excel (.xlsx) and full database result set export"
+              loading="lazy"
+            />
+          </button>
+          <div class="export-cli-snippet">
+            <div class="code-head">
+              <span>CLI Full-Set Streaming Export</span>
+              <button class="copy-btn" type="button" data-copy-target="export-cli-code">Copy</button>
+            </div>
+            <pre><code id="export-cli-code"># Stream all 2,155 Northwind rows straight to Excel (.xlsx) or CSV
+mydb-cli query -p northwind --out orders.xlsx \
+  "SELECT o.order_id, c.company_name, p.product_name, od.unit_price
+   FROM order_details od
+   JOIN orders o ON o.order_id = od.order_id
+   JOIN customers c ON c.customer_id = o.customer_id
+   JOIN products p ON p.product_id = od.product_id"</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Headless CLI Section -->
+    <section id="cli" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag">Native AOT · Script &amp; Agent Ready</span>
+          <h2>Headless CLI (<code>mydb-cli</code>)</h2>
+          <p>
+            Shares <code>~/.config/mydb/profiles.json</code> and <code>history.jsonl</code> with the TUI.
+            Writes data strictly to <code>stdout</code> and timing/warnings/errors to <code>stderr</code>,
+            with exit code <code>3</code> reserved for write-protection blocks.
+          </p>
+        </div>
+
+        <div class="cli-card">
+          <div class="cli-tabs" role="tablist" aria-label="CLI examples">
+            <button class="cli-tab is-active" role="tab" aria-selected="true" data-cli="query">Query &amp; Guardrails</button>
+            <button class="cli-tab" role="tab" aria-selected="false" data-cli="export">CSV &amp; Excel Export</button>
+            <button class="cli-tab" role="tab" aria-selected="false" data-cli="explain">EXPLAIN &amp; Schema</button>
+            <button class="cli-tab" role="tab" aria-selected="false" data-cli="complete">Completion &amp; LSP Lint</button>
+            <button class="cli-tab" role="tab" aria-selected="false" data-cli="sqlite">SQLite &amp; Profiles</button>
+          </div>
+
+          <div class="cli-panel">
+            <div class="code-head">
+              <span id="cli-caption">Strict stdout/stderr separation &amp; exit code 3 write protection</span>
+              <button class="copy-btn" type="button" data-copy-target="cli-code">Copy</button>
+            </div>
+            <pre><code id="cli-code"># Pipe JSONL directly to jq (timing prints to stderr only)
+mydb-cli query -p northwind "SELECT order_id, freight FROM orders LIMIT 5" --format jsonl | jq .
+
+# Fetch all rows without the default 500-row cap
+mydb-cli query -p northwind "SELECT * FROM customers" --all --format table
+
+# Write statements fail with exit code 3 unless --allow-write is passed (always blocked on readOnly)
+mydb-cli query -p northwind "UPDATE orders SET freight = 12.50 WHERE order_id = 10248" --allow-write</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Keybinding Cheatsheet -->
+    <section id="shortcuts" class="section">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag">Keyboard-First Ergonomics</span>
+          <h2>TUI Keybinding Cheatsheet</h2>
+          <p>No terminal-colliding shortcuts — every daily operation is one keystroke away.</p>
+        </div>
+
+        <div class="shortcut-controls">
+          <input
+            id="shortcut-filter"
+            type="search"
+            class="search-input"
+            placeholder="Filter shortcuts (e.g. export, explain, json, sort, tab)..."
+            aria-label="Filter keybindings"
+          />
+          <span id="shortcut-count" class="shortcut-count">24 shortcuts</span>
+        </div>
+
+        <div id="shortcut-grid" class="shortcut-grid">
+          <div class="shortcut-item" data-search="run execute query statement caret f9 ctrl+enter">
+            <div class="shortcut-keys"><kbd>F9</kbd> / <kbd>Ctrl+Enter</kbd></div>
+            <div class="shortcut-desc">Run selected SQL or statement at caret</div>
+          </div>
+          <div class="shortcut-item" data-search="cancel stop running query export ctrl+k">
+            <div class="shortcut-keys"><kbd>Ctrl+K</kbd></div>
+            <div class="shortcut-desc">Cancel running query (server-side) or streaming export</div>
+          </div>
+          <div class="shortcut-item" data-search="autocomplete complete intellisense fk join jsonb ctrl+space">
+            <div class="shortcut-keys"><kbd>Ctrl+Space</kbd></div>
+            <div class="shortcut-desc">Trigger Completion Engine v2 popup (auto-pops on <code>.</code> &amp; JSON ops)</div>
+          </div>
+          <div class="shortcut-item" data-search="export csv xlsx excel json jsonl markdown full result set ctrl+e">
+            <div class="shortcut-keys"><kbd>Ctrl+E</kbd></div>
+            <div class="shortcut-desc">Stream-export full result set (or loaded rows) to CSV, XLSX, JSON, JSONL, MD</div>
+          </div>
+          <div class="shortcut-item" data-search="next page pagination fetch more rows ctrl+n">
+            <div class="shortcut-keys"><kbd>Ctrl+N</kbd></div>
+            <div class="shortcut-desc">Fetch next 500-row page lazily (preserves active column sort)</div>
+          </div>
+          <div class="shortcut-item" data-search="explain query plan analyze buffers visualizer f11 alt+e">
+            <div class="shortcut-keys"><kbd>F11</kbd> / <kbd>Alt+E</kbd></div>
+            <div class="shortcut-desc">Query Plan Visualizer: <code>EXPLAIN</code> / <code>EXPLAIN (ANALYZE, BUFFERS)</code></div>
+          </div>
+          <div class="shortcut-item" data-search="transaction commit rollback tx alt+c alt+r">
+            <div class="shortcut-keys"><kbd>Alt+C</kbd> / <kbd>Alt+R</kbd></div>
+            <div class="shortcut-desc">Quick <code>COMMIT</code> / <code>ROLLBACK</code> when tab is in <code>[IN TX]</code> / <code>[TX ABORTED]</code></div>
+          </div>
+          <div class="shortcut-item" data-search="inspector json jsonb vertical record cell f7">
+            <div class="shortcut-keys"><kbd>F7</kbd></div>
+            <div class="shortcut-desc">Toggle vertical Cell Inspector (pretty JSON/JSONB + record view)</div>
+          </div>
+          <div class="shortcut-item" data-search="sort column ascending descending natural f6">
+            <div class="shortcut-keys"><kbd>F6</kbd></div>
+            <div class="shortcut-desc">Sort results by active column (Asc → Desc → Natural, NULLs last)</div>
+          </div>
+          <div class="shortcut-item" data-search="copy cell row json csv insert clipboard ctrl+y ctrl+c">
+            <div class="shortcut-keys"><kbd>Ctrl+Y</kbd> / <kbd>Ctrl+C</kbd></div>
+            <div class="shortcut-desc">Copy row as JSON, CSV, or <code>INSERT INTO</code> (<code>Ctrl+C</code> copies cell)</div>
+          </div>
+          <div class="shortcut-item" data-search="schema filter search tree live /">
+            <div class="shortcut-keys"><kbd>/</kbd> <span class="key-note">(in Tree)</span></div>
+            <div class="shortcut-desc">Live-filter tables, views, columns, functions, enums, sequences, triggers</div>
+          </div>
+          <div class="shortcut-item" data-search="schema actions ddl create table select generate copy name f10">
+            <div class="shortcut-keys"><kbd>F10</kbd></div>
+            <div class="shortcut-desc">Schema actions: Generate <code>SELECT</code>, inspect <code>CREATE TABLE</code> DDL, copy name</div>
+          </div>
+          <div class="shortcut-item" data-search="refresh schema background f5">
+            <div class="shortcut-keys"><kbd>F5</kbd></div>
+            <div class="shortcut-desc">Refresh schema metadata in background without blocking tabs</div>
+          </div>
+          <div class="shortcut-item" data-search="toggle schema sidebar tree pane ctrl+b">
+            <div class="shortcut-keys"><kbd>Ctrl+B</kbd></div>
+            <div class="shortcut-desc">Toggle Schema Explorer sidebar visibility</div>
+          </div>
+          <div class="shortcut-item" data-search="focus pane schema editor results f2 f3 f4">
+            <div class="shortcut-keys"><kbd>F2</kbd> / <kbd>F3</kbd> / <kbd>F4</kbd></div>
+            <div class="shortcut-desc">Jump focus to Schema Explorer / SQL Editor / Results Grid</div>
+          </div>
+          <div class="shortcut-item" data-search="new tab close tab multi-tab ctrl+t ctrl+w">
+            <div class="shortcut-keys"><kbd>Ctrl+T</kbd> / <kbd>Ctrl+W</kbd></div>
+            <div class="shortcut-desc">Open new query tab (dedicated session) / Close active tab</div>
+          </div>
+          <div class="shortcut-item" data-search="save load saved queries sql folder ctrl+s ctrl+l">
+            <div class="shortcut-keys"><kbd>Ctrl+S</kbd> / <kbd>Ctrl+L</kbd></div>
+            <div class="shortcut-desc">Save query to <code>~/.config/mydb/queries/</code> / Browse saved queries</div>
+          </div>
+          <div class="shortcut-item" data-search="history search modal recent queries ctrl+r">
+            <div class="shortcut-keys"><kbd>Ctrl+R</kbd></div>
+            <div class="shortcut-desc">Searchable query history modal (<code>history.jsonl</code>)</div>
+          </div>
+          <div class="shortcut-item" data-search="find replace editor search ctrl+f">
+            <div class="shortcut-keys"><kbd>Ctrl+F</kbd></div>
+            <div class="shortcut-desc">Find &amp; Replace in active SQL editor</div>
+          </div>
+          <div class="shortcut-item" data-search="external editor visual vim nvim code ctrl+o">
+            <div class="shortcut-keys"><kbd>Ctrl+O</kbd></div>
+            <div class="shortcut-desc">Edit active SQL buffer in <code>$VISUAL</code> / <code>$EDITOR</code></div>
+          </div>
+          <div class="shortcut-item" data-search="profile manager connect postgres sqlite test connection ctrl+p">
+            <div class="shortcut-keys"><kbd>Ctrl+P</kbd></div>
+            <div class="shortcut-desc">Profile Manager (PostgreSQL &amp; SQLite, Test Connection, Quick Connect)</div>
+          </div>
+          <div class="shortcut-item" data-search="theme dark light preset f8">
+            <div class="shortcut-keys"><kbd>F8</kbd></div>
+            <div class="shortcut-desc">Toggle dark / light theme preset</div>
+          </div>
+          <div class="shortcut-item" data-search="quit exit workspace save restore ctrl+q">
+            <div class="shortcut-keys"><kbd>Ctrl+Q</kbd></div>
+            <div class="shortcut-desc">Quit and persist open tabs, SQL buffers &amp; layout to <code>workspace.json</code></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start & Testing -->
+    <section id="quickstart" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <span class="section-tag">Build, Run &amp; Test in 60 Seconds</span>
+          <h2>Quick Start</h2>
+          <p>Requires <a href="https://dotnet.microsoft.com/" target="_blank" rel="noopener noreferrer">.NET 10 SDK</a> (and optionally Docker for PostgreSQL 17 integration tests).</p>
+        </div>
+
+        <div class="qs-grid">
+          <div class="qs-card">
+            <div class="code-head">
+              <span>1. Clone, Build &amp; Launch TUI</span>
+              <button class="copy-btn" type="button" data-copy-target="qs-build">Copy</button>
+            </div>
+            <pre><code id="qs-build">git clone https://github.com/rogerwcpt/my-data-tui.git
+cd my-data-tui
+dotnet build MyDb.sln
+
+# Launch interactive TUI (or press Ctrl+P -> SQLite -> :memory:)
+dotnet run --project src/MyDb.Tui</code></pre>
+          </div>
+
+          <div class="qs-card">
+            <div class="code-head">
+              <span>2. Run All 162 Headless &amp; SQLite Tests</span>
+              <button class="copy-btn" type="button" data-copy-target="qs-test">Copy</button>
+            </div>
+            <pre><code id="qs-test"># Core, Completion v2, LSP, SQLite, Postgres unit &amp; TUI state
+dotnet test MyDb.sln --filter "Category!=Integration"
+
+# Live PostgreSQL 17 Testcontainers integration suite (Docker)
+dotnet test tests/MyDb.Postgres.Tests/MyDb.Postgres.Tests.csproj \
+  --filter "Category=Integration"</code></pre>
+          </div>
+
+          <div class="qs-card">
+            <div class="code-head">
+              <span>3. Publish Native AOT <code>mydb-cli</code></span>
+              <button class="copy-btn" type="button" data-copy-target="qs-aot">Copy</button>
+            </div>
+            <pre><code id="qs-aot">dotnet publish src/MyDb.Cli/MyDb.Cli.csproj \
+  -c Release -p:PublishAot=true -o ./artifacts/mydb-cli-aot
+
+./artifacts/mydb-cli-aot/mydb-cli --help</code></pre>
+          </div>
+
+          <div class="qs-card">
+            <div class="code-head">
+              <span>4. Example <code>~/.config/mydb/profiles.json</code></span>
+              <button class="copy-btn" type="button" data-copy-target="qs-profile">Copy</button>
+            </div>
+            <pre><code id="qs-profile">{
+  "defaultProfile": "northwind",
+  "profiles": [
+    {
+      "name": "northwind",
+      "dialect": "Postgres",
+      "host": "127.0.0.1",
+      "port": 5432,
+      "database": "northwind",
+      "username": "postgres",
+      "readOnly": false
+    },
+    {
+      "name": "local-sqlite",
+      "dialect": "Sqlite",
+      "database": "~/data/app.db"
+    }
+  ]
+}</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <span class="brand-mark" aria-hidden="true">&gt;_</span>
+        <span><strong>mydb</strong> · MIT License · Zero Telemetry</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/rogerwcpt/my-data-tui" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/rogerwcpt/my-data-tui/blob/main/README.md" target="_blank" rel="noopener noreferrer">README</a>
+        <a href="https://github.com/rogerwcpt/my-data-tui/blob/main/docs/plan.md" target="_blank" rel="noopener noreferrer">Roadmap</a>
+        <a href="https://github.com/rogerwcpt/my-data-tui/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Full-size Screenshot Lightbox -->
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Full size screenshot viewer" hidden>
+    <div class="lightbox-backdrop" data-close-lightbox></div>
+    <div class="lightbox-content">
+      <div class="lightbox-bar">
+        <span id="lightbox-title"></span>
+        <div class="lightbox-controls">
+          <button id="lb-prev" class="icon-btn" type="button" aria-label="Previous screenshot">←</button>
+          <button id="lb-next" class="icon-btn" type="button" aria-label="Next screenshot">→</button>
+          <button id="lb-close" class="icon-btn" type="button" data-close-lightbox aria-label="Close lightbox">✕</button>
+        </div>
+      </div>
+      <img id="lightbox-img" src="" alt="" />
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
