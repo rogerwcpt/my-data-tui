@@ -135,56 +135,57 @@ Enforcement:
 
 ## 4. Phased Implementation Roadmap
 
-### Phase 0 (M0): Repository, Core & CI Skeleton
-- **Deliverables**:
-  - `MyDb.sln`, `Directory.Build.props`, `Directory.Packages.props`, `AGENTS.md`.
-  - `MyDb.Core`: domain records, source-generated JSON serialization, `ConfigPaths`, `ProfileStore` (plaintext password rejection/warning), `SettingsStore`, `HistoryStore` (JSONL), `SqlSafetyClassifier`, `ResultExporter` (table, JSON, JSONL, CSV, Markdown).
-  - `MyDb.Core.Tests`: unit tests for every core component.
-  - `.github/workflows/ci.yml`: matrix CI across `ubuntu-latest`, `macos-latest`, `windows-latest`.
-- **Exit Criteria**: `dotnet test` passes cleanly with zero warnings; profiles load, validate, and reject plaintext password fields.
+### v0.1.0 — Completed Milestones (M0–M4)
 
-### Phase 1 (M1): Streaming Postgres & Headless CLI
-- **Deliverables**:
-  - `MyDb.Postgres`: `ConnectionStringFactory`, `PostgresQueryExecutor` (pooled `NpgsqlDataSource`), `PostgresTabSession` (dedicated connection), streaming `NpgsqlDataReader` with row cap, cancellation (`CancellationToken` + server cancel), read-only enforcement, type formatting (`NULL`, `json`/`jsonb`, arrays, `bytea`, temporal types).
-  - `MyDb.Cli`: `System.CommandLine` 3 executable (`mydb-cli`) implementing `profiles`, `query` (inline + stdin), and `history`, with stdout/stderr separation and exit code 3 write-guard.
-  - `MyDb.Postgres.Tests`: connection builder unit tests + Testcontainers PostgreSQL integration tests covering streaming, row cap, cancellation, NULLs, JSONB, arrays, and read-only enforcement.
-- **Exit Criteria**: `mydb-cli` executes queries against PostgreSQL, pipes JSONL cleanly to `jq`, enforces write protection, and passes integration tests.
+| Phase | Milestone | Status | Verification |
+|---|---|---|---|
+| **M0** | Repository, Core & CI Skeleton | **Done** | `MyDb.Core` (`ProfileStore`, `SettingsStore`, `HistoryStore`, `SqlSafetyClassifier`, `ResultExporter`), 34 unit tests, CI matrix. |
+| **M1** | Streaming Postgres & Headless CLI | **Done** | `MyDb.Postgres` (`PostgresQueryExecutor`, `PostgresTabSession`), `mydb-cli` (`profiles`, `query`, `history`), exit code `3` write guard, 5 Testcontainers PG 17 tests. |
+| **M2** | Schema Graph & FK-Aware Completion | **Done** | `MyDb.Schema` (`SchemaSnapshot`, `SchemaCache`), `PostgresSchemaIntrospector` (3 bulk `pg_catalog` queries), `MyDb.Completion` (lexer, splitter, scope, FK `JOIN`/`ON` ranker), `mydb-cli schema` & `complete`, 72 fixtures + `< 5 ms` 200-table benchmark. |
+| **M3** | TUI Shell, Editor & Results Grid | **Done** | `MyDb.Tui` (`mydb`) on `Terminal.Gui` v2.6 + `Terminal.Gui.Editor` 2.5.7, embedded `PostgreSql.xshd`, FK completion popover (`Ctrl+Space`), virtualized sortable grid (`F6`), vertical JSONB Cell Inspector (`F7`), destructive modal, 7 headless unit tests. |
+| **M4** | Polish, Guardrails, Docs & Release CI | **Done** | `Ctrl+R` history search, `Ctrl+E` export dialog, `Ctrl+O` `$EDITOR` handoff, read-only/prod badges, `F8` dark/light toggle, `README.md` with live screenshots, tag-triggered `.github/workflows/release.yml`. |
 
-### Phase 2 (M2): Schema Graph & FK-Aware Completion Engine
-- **Deliverables**:
-  - `MyDb.Schema`: immutable `SchemaSnapshot` graph with O(1) outbound/inbound FK lookup, `SchemaCache` atomic snapshot holder, and `PostgresSchemaIntrospector` (3 bulk `pg_catalog` queries).
-  - `MyDb.Completion`: `SqlLexer` (with `$$`/`$tag$` dollar-quoting & nested block comments), `SqlStatementSplitter`, `SqlScopeAnalyzer`, `AliasGenerator`, `FuzzyMatcher`, and `SqlCompletionEngine` (FK-first `JOIN`/`ON` ranking, naming-convention fallback, history pair boost).
-  - `MyDb.Cli`: add `schema` and `complete` subcommands.
-  - `MyDb.Completion.Tests`: 50+ completion fixtures (mid-SELECT, mid-JOIN, mid-ON, composite FKs, inbound/outbound FKs, implicit naming fallback, multi-CTE, duplicate aliases, dollar-quoting) plus a 200-table latency test asserting `< 5 ms` per completion.
-- **Exit Criteria**: All 50+ completion fixtures pass; 200-table completion runs in `< 5 ms`; `mydb-cli schema` and `mydb-cli complete` work end-to-end.
-
-### Phase 3 (M3): TUI Shell, Editor & Results Grid
-- **Deliverables**:
-  - `MyDb.Tui` (`mydb`): `Terminal.Gui` v2 (`2.6.0`) + `Terminal.Gui.Editor` (`2.5.7`) application using canonical instance-based `Application.Create()`.
-  - Custom PostgreSQL `.xshd` syntax highlighting definition (keywords, types, `::` casts, `$$` strings, comments).
-  - Three-pane workspace:
-    - Collapsible Schema Explorer `TreeView` with PK/FK/type markers and `F5` background refresh.
-    - Multi-tab SQL Editor with per-tab `PostgresTabSession`, floating completion popup (`Ctrl+Space` / auto-trigger, `Tab`/`Enter` accept, `Esc` dismiss).
-    - Virtualized Results `TableView` with client-side column sorting, `NULL` styling, and toggleable vertical Cell Inspector (pretty-printed JSON/JSONB).
-  - Execution workflow: `Ctrl+Enter`/`F9` runs selection or caret statement (`SqlStatementSplitter`), `Ctrl+K` cancels, destructive-query confirmation modal, profile picker & password prompt.
-  - `MyDb.Tui.Tests`: headless unit tests for `WorkspaceState`, `ResultTableSource` (sorting/formatting), `CellInspectorFormatter`, and `CompletionPopupController`.
-- **Exit Criteria**: App builds cleanly with zero warnings, headless TUI state/view-model tests pass, and TUI launches cleanly against a live or mock profile.
-
-### Phase 4 (M4): Polish, Guardrails, Docs & Release Pipeline
-- **Deliverables**:
-  - Searchable query history modal (`Ctrl+R`).
-  - CSV / JSON export dialog (`Ctrl+E`) from active result set.
-  - `$EDITOR` / `$VISUAL` external editor handoff (`Ctrl+O`).
-  - Persistent prod / read-only status bar badges (`badgeColor`, `readOnly`) and dark/light theme toggle.
-  - `README.md` with clear "What it is not" section, setup/configuration guide, keybinding cheatsheet, and CLI examples.
-  - `.github/workflows/release.yml` for tag-triggered self-contained release builds (`mydb` + `mydb-cli`) with SHA-256 checksums for `osx-arm64`, `linux-x64`, and `win-x64`.
-- **Exit Criteria**: Full `dotnet build` and `dotnet test` green; CLI smoke tests verified; release workflow validated.
+> **Total verified as of `8edb486`**: 118/118 headless unit tests + 5/5 live PostgreSQL 17 integration tests passing with 0 warnings; live TUI verified against PostgreSQL 17 in `tmux` with screenshots in `docs/screenshots/`.
 
 ---
 
-## 5. Key Architectural Risks & Mitigations
+## 5. What's Next — Post-v0.1.0 Roadmap (M5–M8)
 
-1. **PostgreSQL syntax highlighting in `Terminal.Gui.Editor`**: Ship an embedded `PostgreSql.xshd` resource adapted for PostgreSQL keywords, built-in types, `::` casts, dollar-quoted blocks, and comments.
-2. **Native AOT pragmatism**: Keep `MyDb.Core`, `MyDb.Schema`, `MyDb.Completion`, `MyDb.Postgres`, and `MyDb.Cli` AOT-friendly via source-generated `System.Text.Json`. Publish `MyDb.Tui` as a self-contained single-file binary in v0.1 to avoid Terminal.Gui/xshd trimming friction.
-3. **PostgreSQL statement splitting**: Handle `$$ ... $$` and `$tag$ ... $tag$` dollar-quoted blocks, escaped quotes, and nested `/* ... */` comments in `SqlLexer` from Day 1 so `Ctrl+Enter` never splits mid-function body.
-4. **Headless CI stability**: Keep all xUnit suites completely free of live TTY/PTY dependencies, and use `async Task` with `CancellationToken` timeouts everywhere.
+### Phase 5 (M5 — v0.1.1): Dogfooding Polish & Release Distribution *(Recommended Next)*
+High-impact daily-driver improvements and shipping the first public release:
+- [ ] **Cut & verify `v0.1.0` release**: Tag `v0.1.0`, verify GitHub Actions self-contained binaries (`linux-x64`, `osx-arm64`, `win-x64`) + `SHA256SUMS.txt`, verify `mydb-cli` Native AOT publish (`PublishAot=true`), and add a Homebrew formula / `dotnet tool` package.
+- [ ] **Workspace session persistence**: Save & restore open query tabs, unsaved SQL buffers, and last connected profile in `~/.config/mydb/workspace.json`.
+- [ ] **Schema Explorer filter & quick actions**: Incremental `/` filter on the schema tree, plus quick actions on selected tables/views (Generate `SELECT`, Copy qualified name, Inspect `CREATE TABLE` DDL summary).
+- [ ] **Results grid clipboard actions**: Copy selected cell, copy row as CSV/JSON, and Copy-as-`INSERT` statement.
+- [ ] **In-app Profile Manager UI**: Add/edit/test/delete profiles directly in the TUI (still enforcing no plaintext passwords).
+
+### Phase 6 (M6 — v0.2.0): Power Querying & Deep PostgreSQL
+- [ ] **Transaction state indicator**: Show per-tab transaction state (`IDLE` / `IN TX` / `TX ABORTED`) in the header bar with quick `COMMIT` / `ROLLBACK` shortcuts.
+- [ ] **Query Plan Visualizer (`EXPLAIN`)**: Run `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` via shortcut and render a collapsible cost/node tree in the bottom pane.
+- [ ] **Server-side pagination ("Fetch Next Page")**: Stream beyond the initial 1,000-row cap on demand without re-running the query.
+- [ ] **Saved queries & snippets**: Folder-backed `~/.config/mydb/queries/*.sql` browser and quick-open palette.
+- [ ] **Expanded `pg_catalog` tree**: Functions, stored procedures, enums, sequences, triggers, and partitioned tables.
+
+### Phase 7 (M7 — v0.3.0): Completion v2 & Multi-Dialect Foundations
+- [ ] **Provider abstraction**: Extract `IDatabaseProvider` and `ISchemaIntrospector` interfaces into `MyDb.Core` so `MyDb.Postgres` becomes one pluggable provider.
+- [ ] **Second & third dialects**: Add `MyDb.Sqlite` (`Microsoft.Data.Sqlite`) and/or `MyDb.SqlServer` (`Microsoft.Data.SqlClient`), reusing the entire schema graph, completion engine, TUI, and CLI.
+- [ ] **Completion Engine v2**:
+  - Derived-table (`FROM (SELECT ...) sub`) and correlated subquery column inference.
+  - `jsonb` key/path completion (`->`, `->>`, `#>`) from sampled or typed schemas.
+  - Built-in PostgreSQL function signature help & return-type hints.
+  - Optional `postgres-language-server` JSON-RPC bridge for live SQL diagnostics/linting.
+
+### Phase 8 (M8 — v0.4.0): Connectivity, Safe Editing & Agent Ecosystem
+- [ ] **Built-in SSH tunneling**: Optional bastion/jump-host port forwarding configured directly in `profiles.json`.
+- [ ] **MCP server mode (`mydb-cli mcp`)**: Expose read-only `query` and `schema` tools over stdio MCP for AI coding agents using the same profiles and write-protection guardrails.
+- [ ] **Safe PK-backed inline cell editing**: Edit cells in the results grid with a staged diff preview modal showing the exact `UPDATE ... WHERE pk = ...` SQL before committing.
+- [ ] **Optional Desktop GUI (`MyDb.Desktop`)**: Thin Avalonia UI shell over the existing headless libraries only if TUI constraints become a bottleneck.
+
+---
+
+## 6. Key Architectural Risks & Mitigations
+
+1. **PostgreSQL syntax highlighting in `Terminal.Gui.Editor`**: Shipped embedded `PostgreSql.xshd` (with escaped `\#` for `IgnorePatternWhitespace` and regression test in `MyDb.Tui.Tests`).
+2. **Native AOT pragmatism**: `MyDb.Core`, `MyDb.Schema`, `MyDb.Completion`, `MyDb.Postgres`, and `MyDb.Cli` use source-generated `System.Text.Json` contexts (`IsAotCompatible=true`). `MyDb.Tui` ships as a self-contained single-file binary in v0.1.
+3. **PostgreSQL statement splitting**: `SqlLexer` + `SqlStatementSplitter` handle `$$ ... $$` / `$tag$ ... $tag$` dollar-quoting, escaped quotes, and nested `/* ... */` comments so `Ctrl+Enter`/`F9` always runs the exact statement at caret.
+4. **Terminal keybinding portability**: Avoid terminal-colliding combos (e.g., `Ctrl+I` == `Tab`, hence `F7` for Cell Inspector) and keep all xUnit suites headless with `async Task` + `CancellationToken` timeouts.
