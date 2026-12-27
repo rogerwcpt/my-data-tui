@@ -4,6 +4,28 @@ A fast, open-source .NET terminal database client (`mydb`) and companion headles
 
 ---
 
+## Screenshots
+
+### FK-Aware `JOIN` Autocompletion (`Ctrl+Space`)
+Expanded Schema Explorer (`🔑` PK, `↗` FK, `?` nullable, indexes) with the floating completion popover ranking explicit FK `JOIN ... ON ...` snippets first.
+
+![FK-Aware JOIN Autocompletion](docs/screenshots/01-fk-join-autocomplete.png)
+
+### Live Query Execution & Virtualized Results Grid (`F9`)
+![Live Query Execution and Results Grid](docs/screenshots/02-join-results.png)
+
+### Vertical `jsonb` Cell Inspector (`F7`)
+Pretty-printed JSON/JSONB inspection paired with a vertical record view for wide tables.
+
+![Vertical JSONB Cell Inspector](docs/screenshots/03-json-inspector.png)
+
+### Multi-Tab Editor & Destructive Query Guardrail
+`UPDATE`/`DELETE` without a `WHERE` clause, `TRUNCATE`, and `DROP` require explicit confirmation with **Cancel** focused by default.
+
+![Destructive Query Guardrail Modal](docs/screenshots/04-destructive-guardrail.png)
+
+---
+
 ## Highlights
 
 - **FK-Aware `JOIN` & `ON` Autocompletion**: Introspects `pg_catalog` in 3 bulk queries into an immutable in-memory `SchemaSnapshot` graph. Zero database round-trips on keystrokes; `< 5 ms` on 200-table schemas.
