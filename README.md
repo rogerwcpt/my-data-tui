@@ -40,6 +40,21 @@ dotnet tool update --global my-data-tui
 dotnet tool update --global my-data-cli
 ```
 
+### Homebrew (macOS & Linux)
+
+Apple silicon macOS and Linux x64 (installs both `mydb` and `mydb-cli`):
+
+```sh
+brew trust rogerwcpt/my-data-tui
+brew install rogerwcpt/my-data-tui/my-data-tui
+```
+
+Homebrew asks for trust once. To upgrade later:
+
+```sh
+brew upgrade rogerwcpt/my-data-tui/my-data-tui
+```
+
 ### Release archives (no .NET SDK required)
 
 Download a self-contained single-file archive containing both `mydb` and `mydb-cli` from the [latest release](https://github.com/rogerwcpt/weissdigital-my-data-tui/releases/latest):

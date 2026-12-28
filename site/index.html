@@ -513,16 +513,15 @@ mydb</code></pre>
 
           <div class="qs-card">
             <div class="code-head">
-              <span>2. Self-Contained Release Archives</span>
+              <span>2. Homebrew &amp; Self-Contained Releases</span>
               <button class="copy-btn" type="button" data-copy-target="qs-release">Copy</button>
             </div>
-            <pre><code id="qs-release"># Download from GitHub Releases (includes mydb + mydb-cli):
-#   mydb-&lt;ver&gt;-osx-arm64.tar.gz   (Apple silicon macOS)
-#   mydb-&lt;ver&gt;-linux-x64.tar.gz   (Linux x64)
-#   mydb-&lt;ver&gt;-win-x64.zip        (Windows x64)
+            <pre><code id="qs-release"># Homebrew (Apple silicon macOS &amp; Linux x64 — installs mydb + mydb-cli)
+brew trust rogerwcpt/my-data-tui
+brew install rogerwcpt/my-data-tui/my-data-tui
 
-# macOS Gatekeeper (after browser download):
-xattr -d com.apple.quarantine mydb mydb-cli</code></pre>
+# Or download an archive from GitHub Releases (no .NET SDK required):
+#   mydb-&lt;ver&gt;-osx-arm64.tar.gz | linux-x64.tar.gz | win-x64.zip</code></pre>
           </div>
 
           <div class="qs-card">
