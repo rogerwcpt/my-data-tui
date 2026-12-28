@@ -35,9 +35,9 @@ jobs:
 
   release:
     needs: [test-windows]
-    # macOS, so the Apple silicon binaries are ad-hoc signed during publish.
-    # This same job cross-compiles Linux and Windows.
-    runs-on: macos-latest
+    # ubuntu-latest avoids macOS arm64 runner queue capacity issues while .NET 10
+    # cross-compiles and ad-hoc signs osx-arm64 alongside linux-x64 and win-x64.
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"

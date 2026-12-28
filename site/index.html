@@ -3,17 +3,18 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>mydb — Fast Multi-Dialect SQL TUI &amp; Headless CLI (PostgreSQL &amp; SQLite)</title>
-  <meta name="description" content="A fast, open-source .NET 10 terminal database client (mydb) and Native AOT CLI (mydb-cli) for PostgreSQL &amp; SQLite with lock-free FK-aware JOIN completion, JSONB inspector, EXPLAIN visualizer, and full streaming Excel/CSV export." />
+  <title>mydatatui — Fast Multi-Dialect SQL TUI &amp; Headless CLI (PostgreSQL &amp; SQLite)</title>
+  <meta name="description" content="mydatatui is a fast, open-source .NET 10 terminal database client (mydb) and headless CLI (mydb-cli) for PostgreSQL &amp; SQLite with lock-free FK-aware JOIN completion, JSONB inspector, EXPLAIN visualizer, and full streaming Excel/CSV export." />
+  <link rel="canonical" href="https://mydatatui.app/" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
   <header class="site-header">
     <div class="container nav-inner">
-      <a href="#top" class="brand" aria-label="mydb home">
+      <a href="#top" class="brand" aria-label="mydatatui home">
         <span class="brand-mark" aria-hidden="true">&gt;_</span>
-        <span class="brand-name">mydb</span>
+        <span class="brand-name">mydatatui</span>
         <span class="version-pill">v0.3.0</span>
       </a>
 
@@ -27,7 +28,7 @@
       </nav>
 
       <div class="nav-actions">
-        <button id="theme-toggle" class="icon-btn" type="button" title="Toggle theme (F8 in mydb)" aria-label="Toggle dark or light theme">
+        <button id="theme-toggle" class="icon-btn" type="button" title="Toggle theme (F8 in mydatatui)" aria-label="Toggle dark or light theme">
           <span class="theme-icon" aria-hidden="true">☀</span>
           <span class="theme-label">Light</span>
         </button>
@@ -46,14 +47,14 @@
         <div class="hero-copy">
           <div class="eyebrow">
             <span class="dot-live" aria-hidden="true"></span>
-            PostgreSQL 17 &amp; SQLite · .NET 10 · Native AOT CLI · Zero Telemetry
+            PostgreSQL &amp; SQLite · .NET 10 · Self-Contained &amp; NuGet · Zero Telemetry
           </div>
           <h1>
             DataGrip's daily SQL loop —<br />
             <span class="gradient-text">right inside your terminal.</span>
           </h1>
           <p class="hero-sub">
-            <strong>mydb</strong> is an open-source interactive TUI and companion headless CLI (<code>mydb-cli</code>)
+            <strong>mydatatui</strong> is an open-source interactive TUI (<code>mydb</code>) and companion headless CLI (<code>mydb-cli</code>)
             built around lock-free, foreign-key-aware <code>JOIN ... ON ...</code> autocompletion,
             derived-table &amp; <code>jsonb</code> intelligence, O(1)-memory streaming CSV &amp; Excel (<code>.xlsx</code>) export,
             and production-safe guardrails.
@@ -89,7 +90,7 @@
           </div>
           <div class="metric" role="listitem">
             <div class="metric-value">162 Tests</div>
-            <div class="metric-label">Headless unit, SQLite &amp; PG 17 Testcontainers + Native AOT CLI</div>
+            <div class="metric-label">Headless unit, SQLite &amp; PostgreSQL Testcontainers suites</div>
           </div>
         </div>
       </div>
@@ -99,9 +100,9 @@
     <section id="showcase" class="section">
       <div class="container">
         <div class="section-head">
-          <span class="section-tag">Live on PostgreSQL 17 · Northwind DB</span>
+          <span class="section-tag">Live on PostgreSQL · Northwind DB</span>
           <h2>See every workflow in action</h2>
-          <p>Real terminal captures from <code>mydb v0.3.0</code> connected to the 14-table Northwind database (13 foreign keys, 2,155 order line items). Click any screenshot to zoom.</p>
+          <p>Real terminal captures from <code>mydatatui v0.3.0</code> connected to the 14-table Northwind database (13 foreign keys, 2,155 order line items). Click any screenshot to zoom.</p>
         </div>
 
         <div class="showcase-tabs" role="tablist" aria-label="Product screenshots">
@@ -137,7 +138,7 @@
             <img
               id="shot-img"
               src="assets/screenshots/01-fk-join-autocomplete.png"
-              alt="mydb TUI showing FK-aware JOIN autocompletion popup on Northwind PostgreSQL 17 database"
+              alt="mydatatui showing FK-aware JOIN autocompletion popup on Northwind PostgreSQL database"
               width="2232"
               height="1290"
             />
@@ -217,7 +218,7 @@
             <h3>Multi-Dialect: PostgreSQL &amp; SQLite</h3>
             <p>
               Pluggable <code>IDatabaseProvider</code>, <code>ISchemaIntrospector</code>, and <code>ITabSession</code> contracts
-              let PostgreSQL 17 and local/in-memory SQLite share the exact same editor, tree, grid, and CLI.
+              let PostgreSQL and local/in-memory SQLite share the exact same editor, tree, grid, and CLI.
             </p>
             <ul class="feature-list">
               <li>Per-tab dedicated connections (temp tables, <code>search_path</code>, manual TX)</li>
@@ -278,7 +279,7 @@
           <h2>Export 100k+ rows to Excel or CSV without blowing up RAM</h2>
           <p>
             Interactive browsing caps initial pages at 500 rows for instant feedback — but when you hit
-            <kbd>Ctrl+E</kbd> (or pass <code>--out</code> in <code>mydb-cli</code>), <strong>mydb</strong> streams
+            <kbd>Ctrl+E</kbd> (or pass <code>--out</code> in <code>mydb-cli</code>), <strong>mydatatui</strong> streams
             every remaining row straight from the database cursor into your file.
           </p>
           <div class="export-points">
@@ -310,7 +311,7 @@
           <button class="shot-frame shot-frame-compact" type="button" data-open-shot="3" aria-label="Zoom Streaming Export modal screenshot">
             <img
               src="assets/screenshots/04-export-modal.png"
-              alt="mydb Export Results dialog showing Excel (.xlsx) and full database result set export"
+              alt="mydatatui Export Results dialog showing Excel (.xlsx) and full database result set export"
               loading="lazy"
             />
           </button>
@@ -569,7 +570,7 @@ dotnet run --project src/MyDb.Tui</code></pre>
     <div class="container footer-inner">
       <div class="footer-brand">
         <span class="brand-mark" aria-hidden="true">&gt;_</span>
-        <span><strong>mydb</strong> · MIT License · Zero Telemetry</span>
+        <span><strong>mydatatui</strong> · MIT License · Zero Telemetry</span>
       </div>
       <div class="footer-links">
         <a href="https://github.com/rogerwcpt/weissdigital-my-data-tui" target="_blank" rel="noopener noreferrer">GitHub</a>

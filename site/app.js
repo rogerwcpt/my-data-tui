@@ -6,37 +6,37 @@
       src: "assets/screenshots/01-fk-join-autocomplete.png",
       title: "FK-Aware JOIN Autocompletion (Ctrl+Space)",
       desc: "Typing FROM orders o JOIN immediately ranks all 4 explicit Northwind foreign-key joins first — complete with collision-free aliases and ON conditions — alongside the expanded Schema Explorer.",
-      alt: "mydb TUI showing FK-aware JOIN autocompletion popup on Northwind PostgreSQL 17 database",
+      alt: "mydatatui showing FK-aware JOIN autocompletion popup on Northwind PostgreSQL database",
     },
     {
       src: "assets/screenshots/02-join-results.png",
       title: "Live Multi-Table JOIN & Paged Results Grid (F9)",
       desc: "500-row DataGrip-style paging in 8 ms across Northwind's 2,155-row 4-table join, with lazy Ctrl+N pagination and F6 numeric-aware sorting.",
-      alt: "mydb TUI showing live 4-table Northwind JOIN results grid",
+      alt: "mydatatui showing live 4-table Northwind JOIN results grid",
     },
     {
       src: "assets/screenshots/03-json-inspector.png",
       title: "Vertical JSONB Cell Inspector (F7)",
       desc: "Inspect structured jsonb/json payloads pretty-printed alongside a full vertical record breakdown for wide tables.",
-      alt: "mydb TUI showing vertical JSONB cell inspector on Northwind orders",
+      alt: "mydatatui showing vertical JSONB cell inspector on Northwind orders",
     },
     {
       src: "assets/screenshots/04-export-modal.png",
       title: "Full Result Set Streaming Export — CSV & Excel (.xlsx) (Ctrl+E)",
       desc: "Export all 2,155 database rows (not just the 500 loaded in the grid) in O(1) memory to CSV, native Excel (.xlsx), JSON, JSONL, or Markdown.",
-      alt: "mydb TUI Export Results modal with Excel (.xlsx) and full database result set selected",
+      alt: "mydatatui Export Results modal with Excel (.xlsx) and full database result set selected",
     },
     {
       src: "assets/screenshots/05-explain-visualizer.png",
       title: "PostgreSQL EXPLAIN (ANALYZE, BUFFERS) Visualizer (Alt+E)",
       desc: "Collapsible query plan tree with actual timings, cost percentages, sequential scan badges, and selected node details — plus SQLite EXPLAIN QUERY PLAN support.",
-      alt: "mydb TUI EXPLAIN ANALYZE BUFFERS visualizer tree on Northwind 4-table join",
+      alt: "mydatatui EXPLAIN ANALYZE BUFFERS visualizer tree on Northwind 4-table join",
     },
     {
       src: "assets/screenshots/06-destructive-guardrail.png",
       title: "Multi-Tab Editor & Destructive Query Guardrail",
       desc: "UPDATE/DELETE without WHERE, TRUNCATE, and DROP require explicit confirmation with Cancel focused by default — plus per-profile readOnly enforcement.",
-      alt: "mydb TUI destructive query guardrail confirmation modal for DELETE without WHERE",
+      alt: "mydatatui destructive query guardrail confirmation modal for DELETE without WHERE",
     },
   ];
 
@@ -244,7 +244,7 @@ mydb-cli query -p local-sqlite "SELECT * FROM orders" --out orders.xlsx`,
     });
   });
 
-  // Dark / Light theme toggle (mirrors F8 in mydb)
+  // Dark / Light theme toggle (mirrors F8 in mydatatui)
   const themeBtn = document.getElementById("theme-toggle");
   const root = document.documentElement;
 
