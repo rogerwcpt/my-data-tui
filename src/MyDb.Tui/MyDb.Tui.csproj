@@ -2,6 +2,17 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>mydb</AssemblyName>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>mydb</ToolCommandName>
+    <PackageId>my-data-tui</PackageId>
+    <Authors>Roger Weiss</Authors>
+    <Description>Fast multi-dialect SQL TUI (PostgreSQL &amp; SQLite) with lock-free FK-aware JOIN autocompletion, JSONB inspector, EXPLAIN visualizer, and streaming CSV/Excel export. Supports Apple silicon macOS, Linux x64, and Windows x64.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/rogerwcpt/weissdigital-my-data-tui</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/rogerwcpt/weissdigital-my-data-tui</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>postgresql;sqlite;sql;tui;database;terminal;dotnet-tool</PackageTags>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\MyDb.Core\MyDb.Core.csproj" />
@@ -13,8 +24,14 @@
   <ItemGroup>
     <PackageReference Include="Terminal.Gui" />
     <PackageReference Include="Terminal.Gui.Editor" />
+    <None Include="../../LICENSE" Pack="true" PackagePath="" />
+    <None Update="README.md" Pack="true" PackagePath="" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Highlighting\PostgreSql.xshd" />
   </ItemGroup>
+
+  <Target Name="SignPublishedBinary" AfterTargets="Publish" Condition="$([MSBuild]::IsOSPlatform('OSX')) and $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">
+    <Exec Command="codesign --force -s - &quot;$(PublishDir)$(AssemblyName)&quot;" />
+  </Target>
 </Project>

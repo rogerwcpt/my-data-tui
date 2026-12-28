@@ -4,6 +4,58 @@ A fast, open-source .NET terminal database client (`mydb`) and companion headles
 
 ---
 
+## Install
+
+### NuGet tools (macOS, Linux, and Windows)
+
+Install directly from [nuget.org](https://www.nuget.org/packages/my-data-tui) without downloading a release archive.
+
+#### Prerequisites
+
+- **Apple silicon macOS, Linux x64, or Windows x64.** (Windows 11 ARM64 can run the `win-x64` build under x64 emulation.)
+- The **[.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)** for your operating system and CPU architecture.
+
+#### Install and launch
+
+```sh
+# Interactive TUI (mydb)
+dotnet tool install --global my-data-tui
+mydb
+
+# Headless CLI (mydb-cli)
+dotnet tool install --global my-data-cli
+mydb-cli --help
+```
+
+If `mydb` or `mydb-cli` is not found on macOS/Linux, add `~/.dotnet/tools` to your `PATH` in `~/.zshrc` or `~/.bashrc` and open a new terminal:
+
+```sh
+export PATH="$PATH:$HOME/.dotnet/tools"
+```
+
+#### Update
+
+```sh
+dotnet tool update --global my-data-tui
+dotnet tool update --global my-data-cli
+```
+
+### Release archives (no .NET SDK required)
+
+Download a self-contained single-file archive containing both `mydb` and `mydb-cli` from the [latest release](https://github.com/rogerwcpt/weissdigital-my-data-tui/releases/latest):
+
+- `mydb-<version>-osx-arm64.tar.gz` — Apple silicon macOS
+- `mydb-<version>-linux-x64.tar.gz` — Linux x64
+- `mydb-<version>-win-x64.zip` — Windows x64 (Windows Terminal recommended)
+
+Unpack the archive and put the folder on your `PATH`. Verify downloads against `SHA256SUMS` (`shasum -a 256 -c SHA256SUMS` or `sha256sum -c SHA256SUMS`). On macOS, a browser download is quarantined by Gatekeeper and can be cleared with:
+
+```sh
+xattr -d com.apple.quarantine mydb mydb-cli
+```
+
+---
+
 ## Screenshots
 
 Captured live against the bundled **Northwind** database on PostgreSQL 17 (`14` relations, `13` FKs).
@@ -300,6 +352,20 @@ dotnet run --project src/MyDb.Cli -- profiles list
 ```
 
 If you have a local PostgreSQL instance, you can also load the bundled sample database in [resources/northwind.sql](resources/northwind.sql) to explore FK-aware `JOIN` completion, `EXPLAIN` plans, and exports interactively.
+
+## Publish
+
+A push to `main` runs the test suite on Windows and macOS and publishes the next patch release (`v0.3.0` initially, then `v0.3.1`, etc.). The release assets are `mydb-<version>-osx-arm64.tar.gz`, `mydb-<version>-linux-x64.tar.gz`, `mydb-<version>-win-x64.zip`, and `SHA256SUMS`. Each archive bundles self-contained single-file builds of both `mydb` and `mydb-cli`.
+
+After the GitHub Release succeeds, the `NuGet` workflow automatically packs and publishes `my-data-tui` and `my-data-cli` to nuget.org using NuGet Trusted Publishing (`NuGet/login@v1`, `nuget` environment, and the `NUGET_USER` repository variable).
+
+A local self-contained publish uses the same runtime identifiers:
+
+```sh
+dotnet publish src/MyDb.Tui/MyDb.Tui.csproj -c Release -r osx-arm64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+dotnet publish src/MyDb.Tui/MyDb.Tui.csproj -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+dotnet publish src/MyDb.Tui/MyDb.Tui.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+```
 
 ## License
 

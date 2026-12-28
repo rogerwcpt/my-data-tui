@@ -31,7 +31,7 @@
           <span class="theme-icon" aria-hidden="true">☀</span>
           <span class="theme-label">Light</span>
         </button>
-        <a class="btn btn-sm btn-ghost" href="https://github.com/rogerwcpt/my-data-tui" target="_blank" rel="noopener noreferrer">
+        <a class="btn btn-sm btn-ghost" href="https://github.com/rogerwcpt/weissdigital-my-data-tui" target="_blank" rel="noopener noreferrer">
           GitHub ↗
         </a>
       </div>
@@ -60,15 +60,16 @@
           </p>
 
           <div class="hero-cta">
-            <a class="btn btn-primary" href="#quickstart">Get Started</a>
-            <a class="btn btn-secondary" href="#showcase">Explore Screenshots</a>
-            <a class="btn btn-ghost" href="https://github.com/rogerwcpt/my-data-tui" target="_blank" rel="noopener noreferrer">Star on GitHub ↗</a>
+            <a class="btn btn-primary" href="#quickstart">Install &amp; Quick Start</a>
+            <a class="btn btn-secondary" href="https://www.nuget.org/packages/my-data-tui" target="_blank" rel="noopener noreferrer">NuGet ↗</a>
+            <a class="btn btn-ghost" href="https://github.com/rogerwcpt/weissdigital-my-data-tui/releases/latest" target="_blank" rel="noopener noreferrer">Releases ↗</a>
+            <a class="btn btn-ghost" href="https://github.com/rogerwcpt/weissdigital-my-data-tui" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
           </div>
 
-          <div class="quick-cmd" aria-label="Quick launch command">
+          <div class="quick-cmd" aria-label="Quick install command">
             <span class="prompt">$</span>
-            <code id="hero-cmd">dotnet run --project src/MyDb.Tui -- -p northwind</code>
-            <button class="copy-btn" type="button" data-copy-target="hero-cmd" aria-label="Copy launch command">Copy</button>
+            <code id="hero-cmd">dotnet tool install --global my-data-tui</code>
+            <button class="copy-btn" type="button" data-copy-target="hero-cmd" aria-label="Copy install command">Copy</button>
           </div>
         </div>
 
@@ -491,47 +492,48 @@ mydb-cli query -p northwind "UPDATE orders SET freight = 12.50 WHERE order_id = 
     <section id="quickstart" class="section section-alt">
       <div class="container">
         <div class="section-head">
-          <span class="section-tag">Build, Run &amp; Test in 60 Seconds</span>
-          <h2>Quick Start</h2>
-          <p>Requires <a href="https://dotnet.microsoft.com/" target="_blank" rel="noopener noreferrer">.NET 10 SDK</a> (and optionally Docker for PostgreSQL 17 integration tests).</p>
+          <span class="section-tag">NuGet Global Tools · macOS, Linux &amp; Windows Releases</span>
+          <h2>Install &amp; Quick Start</h2>
+          <p>Install via NuGet (<a href="https://dotnet.microsoft.com/en-us/download/dotnet/10.0" target="_blank" rel="noopener noreferrer">.NET 10 SDK</a>) or grab a self-contained binary archive from <a href="https://github.com/rogerwcpt/weissdigital-my-data-tui/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases</a> — no .NET SDK required.</p>
         </div>
 
         <div class="qs-grid">
           <div class="qs-card">
             <div class="code-head">
-              <span>1. Clone, Build &amp; Launch TUI</span>
+              <span>1. Install via NuGet (macOS, Linux, Windows)</span>
+              <button class="copy-btn" type="button" data-copy-target="qs-nuget">Copy</button>
+            </div>
+            <pre><code id="qs-nuget"># Interactive TUI (mydb) &amp; Headless CLI (mydb-cli)
+dotnet tool install --global my-data-tui
+dotnet tool install --global my-data-cli
+
+# Launch TUI (or press Ctrl+P -&gt; SQLite -&gt; :memory:)
+mydb</code></pre>
+          </div>
+
+          <div class="qs-card">
+            <div class="code-head">
+              <span>2. Self-Contained Release Archives</span>
+              <button class="copy-btn" type="button" data-copy-target="qs-release">Copy</button>
+            </div>
+            <pre><code id="qs-release"># Download from GitHub Releases (includes mydb + mydb-cli):
+#   mydb-&lt;ver&gt;-osx-arm64.tar.gz   (Apple silicon macOS)
+#   mydb-&lt;ver&gt;-linux-x64.tar.gz   (Linux x64)
+#   mydb-&lt;ver&gt;-win-x64.zip        (Windows x64)
+
+# macOS Gatekeeper (after browser download):
+xattr -d com.apple.quarantine mydb mydb-cli</code></pre>
+          </div>
+
+          <div class="qs-card">
+            <div class="code-head">
+              <span>3. Build &amp; Test From Source</span>
               <button class="copy-btn" type="button" data-copy-target="qs-build">Copy</button>
             </div>
-            <pre><code id="qs-build">git clone https://github.com/rogerwcpt/my-data-tui.git
-cd my-data-tui
-dotnet build MyDb.sln
-
-# Launch interactive TUI (or press Ctrl+P -> SQLite -> :memory:)
-dotnet run --project src/MyDb.Tui</code></pre>
-          </div>
-
-          <div class="qs-card">
-            <div class="code-head">
-              <span>2. Run All 162 Headless &amp; SQLite Tests</span>
-              <button class="copy-btn" type="button" data-copy-target="qs-test">Copy</button>
-            </div>
-            <pre><code id="qs-test"># Core, Completion v2, LSP, SQLite, Postgres unit &amp; TUI state
+            <pre><code id="qs-build">git clone https://github.com/rogerwcpt/weissdigital-my-data-tui.git
+cd weissdigital-my-data-tui
 dotnet test MyDb.sln --filter "Category!=Integration"
-
-# Live PostgreSQL 17 Testcontainers integration suite (Docker)
-dotnet test tests/MyDb.Postgres.Tests/MyDb.Postgres.Tests.csproj \
-  --filter "Category=Integration"</code></pre>
-          </div>
-
-          <div class="qs-card">
-            <div class="code-head">
-              <span>3. Publish Native AOT <code>mydb-cli</code></span>
-              <button class="copy-btn" type="button" data-copy-target="qs-aot">Copy</button>
-            </div>
-            <pre><code id="qs-aot">dotnet publish src/MyDb.Cli/MyDb.Cli.csproj \
-  -c Release -p:PublishAot=true -o ./artifacts/mydb-cli-aot
-
-./artifacts/mydb-cli-aot/mydb-cli --help</code></pre>
+dotnet run --project src/MyDb.Tui</code></pre>
           </div>
 
           <div class="qs-card">
@@ -571,10 +573,11 @@ dotnet test tests/MyDb.Postgres.Tests/MyDb.Postgres.Tests.csproj \
         <span><strong>mydb</strong> · MIT License · Zero Telemetry</span>
       </div>
       <div class="footer-links">
-        <a href="https://github.com/rogerwcpt/my-data-tui" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="https://github.com/rogerwcpt/my-data-tui/blob/main/README.md" target="_blank" rel="noopener noreferrer">README</a>
-        <a href="https://github.com/rogerwcpt/my-data-tui/blob/main/docs/plan.md" target="_blank" rel="noopener noreferrer">Roadmap</a>
-        <a href="https://github.com/rogerwcpt/my-data-tui/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/rogerwcpt/weissdigital-my-data-tui" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://www.nuget.org/packages/my-data-tui" target="_blank" rel="noopener noreferrer">NuGet (TUI)</a>
+        <a href="https://www.nuget.org/packages/my-data-cli" target="_blank" rel="noopener noreferrer">NuGet (CLI)</a>
+        <a href="https://github.com/rogerwcpt/weissdigital-my-data-tui/blob/main/README.md" target="_blank" rel="noopener noreferrer">README</a>
+        <a href="https://github.com/rogerwcpt/weissdigital-my-data-tui/releases" target="_blank" rel="noopener noreferrer">Releases</a>
       </div>
     </div>
   </footer>

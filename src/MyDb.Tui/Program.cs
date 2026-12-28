@@ -1,3 +1,4 @@
+using System.Reflection;
 using MyDb.Tui.Views;
 using Terminal.Gui.App;
 
@@ -20,11 +21,20 @@ public static class Program
             {
                 configDir = args[++i];
             }
+            else if (args[i] is "--version" or "-V")
+            {
+                string version = Assembly.GetExecutingAssembly()
+                    .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+                    ?? Assembly.GetExecutingAssembly().GetName().Version?.ToString()
+                    ?? "0.0.0";
+                Console.Out.WriteLine(version);
+                return 0;
+            }
             else if (args[i] is "-h" or "--help")
             {
-                Console.Out.WriteLine("mydb — Fast PostgreSQL TUI with FK-aware JOIN completion");
+                Console.Out.WriteLine("mydb — Fast multi-dialect SQL TUI (PostgreSQL & SQLite) with FK-aware JOIN completion");
                 Console.Out.WriteLine();
-                Console.Out.WriteLine("Usage: mydb [-p|--profile <name>] [--config-dir <path>]");
+                Console.Out.WriteLine("Usage: mydb [-p|--profile <name>] [--config-dir <path>] [--version] [-h|--help]");
                 return 0;
             }
         }

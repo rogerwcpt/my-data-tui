@@ -1,107 +1,62 @@
-name: Release
+name: release
 
+# Every push to main, including a merge, publishes the next patch release.
+# There is no concurrency group: GitHub keeps a single pending run in a group
+# and cancels the others, which would drop a merge. Overlapping runs retry
+# and take the next patch number instead.
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
 
+# contents: write lets this job create the release and its tag.
+# GitHub supplies GITHUB_TOKEN for the job. A personal access token is not used.
 permissions:
   contents: write
 
 jobs:
-  publish:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - rid: linux-x64
-            os: ubuntu-latest
-            ext: tar.gz
-          - rid: osx-arm64
-            os: macos-latest
-            ext: tar.gz
-          - rid: win-x64
-            os: windows-latest
-            ext: zip
-    runs-on: ${{ matrix.os }}
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v5
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: "10.0.x"
 
-      - name: Publish mydb-cli (Native AOT binary)
-        run: >
-          dotnet publish src/MyDb.Cli/MyDb.Cli.csproj
-          -c Release
-          -r ${{ matrix.rid }}
-          -p:PublishAot=true
-          -o dist/${{ matrix.rid }}
+      - name: Test
+        run: dotnet test MyDb.sln --configuration Release --filter "Category!=Integration"
 
-      - name: Publish mydb TUI (self-contained single-file)
-        run: >
-          dotnet publish src/MyDb.Tui/MyDb.Tui.csproj
-          -c Release
-          -r ${{ matrix.rid }}
-          --self-contained true
-          -p:PublishSingleFile=true
-          -o dist/${{ matrix.rid }}
-
-      - name: Pack mydb-cli dotnet tool (.nupkg)
-        if: matrix.rid == 'linux-x64'
-        run: dotnet pack src/MyDb.Cli/MyDb.Cli.csproj -c Release -o dist/nupkg
-
-      - name: Package archive (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          VERSION="${GITHUB_REF_NAME}"
-          ARCHIVE="mydb-${VERSION}-${{ matrix.rid }}.tar.gz"
-          tar -czf "${ARCHIVE}" -C "dist/${{ matrix.rid }}" mydb mydb-cli
-          shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256"
-
-      - name: Package archive (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $version = $env:GITHUB_REF_NAME
-          $archive = "mydb-$version-${{ matrix.rid }}.zip"
-          Compress-Archive -Path "dist/${{ matrix.rid }}/mydb.exe", "dist/${{ matrix.rid }}/mydb-cli.exe" -DestinationPath $archive
-          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
-          "$hash  $archive" | Out-File -Encoding ascii "$archive.sha256"
-
-      - name: Upload release assets
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-${{ matrix.rid }}
-          path: |
-            mydb-*.tar.gz*
-            mydb-*.zip*
-            dist/nupkg/*.nupkg
-
-  create-release:
-    needs: publish
-    runs-on: ubuntu-latest
+  release:
+    needs: [test-windows]
+    # macOS, so the Apple silicon binaries are ad-hoc signed during publish.
+    # This same job cross-compiles Linux and Windows.
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - name: Checkout
+        uses: actions/checkout@v5
         with:
-          path: artifacts
-          merge-multiple: true
+          fetch-depth: 0
 
-      - name: Combine SHA-256 checksums
-        run: |
-          cat artifacts/*.sha256 > artifacts/SHA256SUMS.txt
-          cat artifacts/SHA256SUMS.txt
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
         with:
-          generate_release_notes: true
-          files: |
-            artifacts/*.tar.gz
-            artifacts/*.zip
-            artifacts/*.nupkg
-            artifacts/SHA256SUMS.txt
+          dotnet-version: "10.0.x"
+
+      - name: Test
+        run: dotnet test MyDb.sln --configuration Release --filter "Category!=Integration"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/release.sh

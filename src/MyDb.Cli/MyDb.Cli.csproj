@@ -5,11 +5,15 @@
     <IsAotCompatible>true</IsAotCompatible>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>mydb-cli</ToolCommandName>
-    <PackageId>MyDb.Cli</PackageId>
-    <Version>0.3.0</Version>
-    <Description>Headless multi-dialect SQL CLI (PostgreSQL &amp; SQLite) with FK-aware JOIN completion sharing profiles with mydb TUI.</Description>
+    <PackageId>my-data-cli</PackageId>
+    <Authors>Roger Weiss</Authors>
+    <Description>Headless multi-dialect SQL CLI (PostgreSQL &amp; SQLite) with FK-aware JOIN completion, EXPLAIN, streaming CSV/Excel export, and shared profiles with mydb TUI. Supports Apple silicon macOS, Linux x64, and Windows x64.</Description>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <RepositoryUrl>https://github.com/rogerwcpt/my-data-tui</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/rogerwcpt/weissdigital-my-data-tui</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/rogerwcpt/weissdigital-my-data-tui</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>postgresql;sqlite;sql;cli;database;dotnet-tool</PackageTags>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\MyDb.Core\MyDb.Core.csproj" />
@@ -20,5 +24,11 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="System.CommandLine" />
+    <None Include="../../LICENSE" Pack="true" PackagePath="" />
+    <None Update="README.md" Pack="true" PackagePath="" />
   </ItemGroup>
+
+  <Target Name="SignPublishedBinary" AfterTargets="Publish" Condition="$([MSBuild]::IsOSPlatform('OSX')) and $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx'))">
+    <Exec Command="codesign --force -s - &quot;$(PublishDir)$(AssemblyName)&quot;" />
+  </Target>
 </Project>
