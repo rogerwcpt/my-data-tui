@@ -18,16 +18,16 @@ Install directly from [nuget.org](https://www.nuget.org/packages/my-data-tui) wi
 #### Install and launch
 
 ```sh
-# Interactive TUI (mydb)
+# Interactive TUI (my-data-tui)
 dotnet tool install --global my-data-tui
-mydb
+my-data-tui
 
 # Headless CLI (mydb-cli)
 dotnet tool install --global my-data-cli
 mydb-cli --help
 ```
 
-If `mydb` or `mydb-cli` is not found on macOS/Linux, add `~/.dotnet/tools` to your `PATH` in `~/.zshrc` or `~/.bashrc` and open a new terminal:
+If `my-data-tui` or `mydb-cli` is not found on macOS/Linux, add `~/.dotnet/tools` to your `PATH` in `~/.zshrc` or `~/.bashrc` and open a new terminal:
 
 ```sh
 export PATH="$PATH:$HOME/.dotnet/tools"
@@ -42,11 +42,12 @@ dotnet tool update --global my-data-cli
 
 ### Homebrew (macOS & Linux)
 
-Apple silicon macOS and Linux x64 (installs both `mydb` and `mydb-cli`):
+Apple silicon macOS and Linux x64 (installs `my-data-tui`, a `mydb` alias, and `mydb-cli`):
 
 ```sh
 brew trust rogerwcpt/my-data-tui
 brew install rogerwcpt/my-data-tui/my-data-tui
+my-data-tui
 ```
 
 Homebrew asks for trust once. To upgrade later:
@@ -57,16 +58,16 @@ brew upgrade rogerwcpt/my-data-tui/my-data-tui
 
 ### Release archives (no .NET SDK required)
 
-Download a self-contained single-file archive containing both `mydb` and `mydb-cli` from the [latest release](https://github.com/rogerwcpt/weissdigital-my-data-tui/releases/latest):
+Download a self-contained single-file archive containing both `my-data-tui` and `mydb-cli` from the [latest release](https://github.com/rogerwcpt/weissdigital-my-data-tui/releases/latest):
 
-- `mydb-<version>-osx-arm64.tar.gz` — Apple silicon macOS
-- `mydb-<version>-linux-x64.tar.gz` — Linux x64
-- `mydb-<version>-win-x64.zip` — Windows x64 (Windows Terminal recommended)
+- `my-data-tui-<version>-osx-arm64.tar.gz` — Apple silicon macOS
+- `my-data-tui-<version>-linux-x64.tar.gz` — Linux x64
+- `my-data-tui-<version>-win-x64.zip` — Windows x64 (Windows Terminal recommended)
 
 Unpack the archive and put the folder on your `PATH`. Verify downloads against `SHA256SUMS` (`shasum -a 256 -c SHA256SUMS` or `sha256sum -c SHA256SUMS`). On macOS, a browser download is quarantined by Gatekeeper and can be cleared with:
 
 ```sh
-xattr -d com.apple.quarantine mydb mydb-cli
+xattr -d com.apple.quarantine my-data-tui mydb-cli
 ```
 
 ---
@@ -370,7 +371,7 @@ If you have a local PostgreSQL instance, you can also load the bundled sample da
 
 ## Publish
 
-A push to `main` runs the test suite on Windows and macOS and publishes the next patch release (`v0.3.0` initially, then `v0.3.1`, etc.). The release assets are `mydb-<version>-osx-arm64.tar.gz`, `mydb-<version>-linux-x64.tar.gz`, `mydb-<version>-win-x64.zip`, and `SHA256SUMS`. Each archive bundles self-contained single-file builds of both `mydb` and `mydb-cli`.
+A push to `main` runs the test suite on Windows and macOS and publishes the next patch release (`v0.3.0` initially, then `v0.3.1`, etc.). The release assets are `my-data-tui-<version>-osx-arm64.tar.gz`, `my-data-tui-<version>-linux-x64.tar.gz`, `my-data-tui-<version>-win-x64.zip`, and `SHA256SUMS`. Each archive bundles self-contained single-file builds of both `my-data-tui` and `mydb-cli`.
 
 After the GitHub Release succeeds, the `NuGet` workflow automatically packs and publishes `my-data-tui` and `my-data-cli` to nuget.org using NuGet Trusted Publishing (`NuGet/login@v1`, `nuget` environment, and the `NUGET_USER` repository variable).
 

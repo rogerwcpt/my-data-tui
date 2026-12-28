@@ -1,9 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <AssemblyName>mydb</AssemblyName>
+    <AssemblyName>my-data-tui</AssemblyName>
+    <RootNamespace>MyDb.Tui</RootNamespace>
     <PackAsTool>true</PackAsTool>
-    <ToolCommandName>mydb</ToolCommandName>
+    <ToolCommandName>my-data-tui</ToolCommandName>
     <PackageId>my-data-tui</PackageId>
     <Authors>Roger Weiss</Authors>
     <Description>Fast multi-dialect SQL TUI (PostgreSQL &amp; SQLite) with lock-free FK-aware JOIN autocompletion, JSONB inspector, EXPLAIN visualizer, and streaming CSV/Excel export. Supports Apple silicon macOS, Linux x64, and Windows x64.</Description>

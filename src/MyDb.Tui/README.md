@@ -1,6 +1,6 @@
-# my-data-tui (`mydb`)
+# my-data-tui
 
-A fast, open-source .NET terminal database client (`mydb`) for **PostgreSQL** and **SQLite**, featuring lock-free foreign-key-aware `JOIN ... ON ...` autocompletion, derived-table & `jsonb` path intelligence, vertical JSONB inspection, `EXPLAIN` plan visualization, and O(1)-memory streaming CSV/Excel (`.xlsx`) export.
+A fast, open-source .NET terminal database client (`my-data-tui`) for **PostgreSQL** and **SQLite**, featuring lock-free foreign-key-aware `JOIN ... ON ...` autocompletion, derived-table & `jsonb` path intelligence, vertical JSONB inspection, `EXPLAIN` plan visualization, and O(1)-memory streaming CSV/Excel (`.xlsx`) export.
 
 ## Install and run
 
@@ -8,7 +8,7 @@ Requires the **.NET 10 SDK** and **Apple silicon macOS, Linux x64, or Windows x6
 
 ```sh
 dotnet tool install --global my-data-tui
-mydb
+my-data-tui
 ```
 
 Ensure `~/.dotnet/tools` is on your `PATH` (on Windows, the .NET SDK adds `%USERPROFILE%\.dotnet\tools` automatically).
@@ -22,7 +22,7 @@ mydb-cli --help
 
 ## Quick start
 
-1. Run `mydb` (or `mydb -p <profile>`).
+1. Run `my-data-tui` (or `my-data-tui -p <profile>`).
 2. Press **Ctrl+P** to open the Profile Manager and add a PostgreSQL or SQLite profile (or use **Quick Connect** with SQLite `:memory:` to try it without a database server).
 3. Press **Ctrl+Space** for FK-aware `JOIN`, column, `jsonb`, and function completion.
 4. Press **F9** (or **Ctrl+Enter**) to run the statement at the caret.

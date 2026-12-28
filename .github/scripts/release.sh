@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publish self-contained mydb and mydb-cli binaries and create the next patch release.
+# Publish self-contained my-data-tui and mydb-cli binaries and create the next patch release.
 #
 # The highest vMAJOR.MINOR.PATCH tag wins, and this script adds one to the
 # patch. With no such tag, the first release is v0.3.0. To open a new minor
@@ -29,8 +29,8 @@ die() {
 
 tui_binary_name() {
   case "${1:-}" in
-    win-*) printf '%s\n' "mydb.exe" ;;
-    *) printf '%s\n' "mydb" ;;
+    win-*) printf '%s\n' "my-data-tui.exe" ;;
+    *) printf '%s\n' "my-data-tui" ;;
   esac
 }
 
@@ -46,8 +46,8 @@ archive_name() {
   local rid=$2
   local ver=${version#v}
   case "$rid" in
-    win-*) printf 'mydb-%s-%s.zip\n' "$ver" "$rid" ;;
-    *) printf 'mydb-%s-%s.tar.gz\n' "$ver" "$rid" ;;
+    win-*) printf 'my-data-tui-%s-%s.zip\n' "$ver" "$rid" ;;
+    *) printf 'my-data-tui-%s-%s.tar.gz\n' "$ver" "$rid" ;;
   esac
 }
 
@@ -95,15 +95,15 @@ install_notes() {
   local short=$2
   local ver=${version#v}
   cat <<EOF
-Self-contained build of ${version}, from \`${short}\`. Each archive includes the runtime and both \`mydb\` (TUI) and \`mydb-cli\` (headless CLI).
+Self-contained build of ${version}, from \`${short}\`. Each archive includes the runtime and both \`my-data-tui\` (TUI) and \`mydb-cli\` (headless CLI).
 
 | Archive | Machine |
 | --- | --- |
-| \`mydb-${ver}-osx-arm64.tar.gz\` | Apple silicon |
-| \`mydb-${ver}-linux-x64.tar.gz\` | Linux, 64-bit |
-| \`mydb-${ver}-win-x64.zip\` | Windows, 64-bit |
+| \`my-data-tui-${ver}-osx-arm64.tar.gz\` | Apple silicon |
+| \`my-data-tui-${ver}-linux-x64.tar.gz\` | Linux, 64-bit |
+| \`my-data-tui-${ver}-win-x64.zip\` | Windows, 64-bit |
 
-Each archive contains \`mydb\`, \`mydb-cli\`, and the MIT license. Unpack the archive and put that folder on your PATH. On Windows, Windows Terminal is recommended.
+Each archive contains \`my-data-tui\`, \`mydb-cli\`, and the MIT license. Unpack the archive and put that folder on your PATH. On Windows, Windows Terminal is recommended.
 
 Or install via NuGet (.NET 10 SDK required):
 
@@ -114,7 +114,7 @@ dotnet tool install --global my-data-cli
 
 Check the download against SHA256SUMS: \`shasum -a 256 -c SHA256SUMS\`, \`sha256sum -c SHA256SUMS\`, or \`Get-FileHash\` in PowerShell.
 
-A browser download on macOS is quarantined by Gatekeeper. The binaries are ad-hoc signed. Clear the quarantine with \`xattr -d com.apple.quarantine mydb mydb-cli\`.
+A browser download on macOS is quarantined by Gatekeeper. The binaries are ad-hoc signed. Clear the quarantine with \`xattr -d com.apple.quarantine my-data-tui mydb-cli\`.
 EOF
 }
 
@@ -360,15 +360,15 @@ self_check() {
 
   text=$(install_notes "v0.3.0" "abc1234")
   case "$text" in
-    *'mydb-0.3.0-osx-arm64.tar.gz'*) ;;
+    *'my-data-tui-0.3.0-osx-arm64.tar.gz'*) ;;
     *) die "Install notes are missing the macOS archive name." ;;
   esac
   case "$text" in
-    *'mydb-0.3.0-linux-x64.tar.gz'*) ;;
+    *'my-data-tui-0.3.0-linux-x64.tar.gz'*) ;;
     *) die "Install notes are missing the Linux archive name." ;;
   esac
   case "$text" in
-    *'mydb-0.3.0-win-x64.zip'*) ;;
+    *'my-data-tui-0.3.0-win-x64.zip'*) ;;
     *) die "Install notes are missing the Windows archive name." ;;
   esac
   case "$text" in
@@ -425,10 +425,10 @@ for path in archives:
     if sums[path.name] != actual:
         raise SystemExit(f"bad checksum for {path.name}")
 for rid in ("osx-arm64", "linux-x64"):
-    with tarfile.open(dist / f"mydb-9.9.9-{rid}.tar.gz") as tar:
-        if set(tar.getnames()) != {"mydb", "mydb-cli", "LICENSE"}:
+    with tarfile.open(dist / f"my-data-tui-9.9.9-{rid}.tar.gz") as tar:
+        if set(tar.getnames()) != {"my-data-tui", "mydb-cli", "LICENSE"}:
             raise SystemExit(f"unexpected {rid} tar members {tar.getnames()}")
-        for name, prefix in (("mydb", "tui"), ("mydb-cli", "cli")):
+        for name, prefix in (("my-data-tui", "tui"), ("mydb-cli", "cli")):
             member = tar.getmember(name)
             if member.mode & 0o111 == 0:
                 raise SystemExit(f"{name} ({rid}) is not executable: {oct(member.mode)}")
@@ -436,11 +436,11 @@ for rid in ("osx-arm64", "linux-x64"):
             expected = f"{prefix}-{rid}".encode()
             if payload != expected:
                 raise SystemExit(f"unexpected {name} payload {payload!r}")
-with zipfile.ZipFile(dist / "mydb-9.9.9-win-x64.zip") as zf:
-    if set(zf.namelist()) != {"mydb.exe", "mydb-cli.exe", "LICENSE"}:
+with zipfile.ZipFile(dist / "my-data-tui-9.9.9-win-x64.zip") as zf:
+    if set(zf.namelist()) != {"my-data-tui.exe", "mydb-cli.exe", "LICENSE"}:
         raise SystemExit(f"unexpected windows zip members {zf.namelist()}")
-    if zf.read("mydb.exe") != b"tui-win-x64":
-        raise SystemExit("unexpected mydb.exe payload")
+    if zf.read("my-data-tui.exe") != b"tui-win-x64":
+        raise SystemExit("unexpected my-data-tui.exe payload")
     if zf.read("mydb-cli.exe") != b"cli-win-x64":
         raise SystemExit("unexpected mydb-cli.exe payload")
 print("package self-check ok")

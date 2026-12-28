@@ -32,9 +32,9 @@ public static class Program
             }
             else if (args[i] is "-h" or "--help")
             {
-                Console.Out.WriteLine("mydb — Fast multi-dialect SQL TUI (PostgreSQL & SQLite) with FK-aware JOIN completion");
+                Console.Out.WriteLine("my-data-tui — Fast multi-dialect SQL TUI (PostgreSQL & SQLite) with FK-aware JOIN completion");
                 Console.Out.WriteLine();
-                Console.Out.WriteLine("Usage: mydb [-p|--profile <name>] [--config-dir <path>] [--version] [-h|--help]");
+                Console.Out.WriteLine("Usage: my-data-tui [-p|--profile <name>] [--config-dir <path>] [--version] [-h|--help]");
                 return 0;
             }
         }

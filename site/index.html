@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>mydatatui — Fast Multi-Dialect SQL TUI &amp; Headless CLI (PostgreSQL &amp; SQLite)</title>
-  <meta name="description" content="mydatatui is a fast, open-source .NET 10 terminal database client (mydb) and headless CLI (mydb-cli) for PostgreSQL &amp; SQLite with lock-free FK-aware JOIN completion, JSONB inspector, EXPLAIN visualizer, and full streaming Excel/CSV export." />
+  <meta name="description" content="mydatatui is a fast, open-source .NET 10 terminal database client (my-data-tui) and headless CLI (mydb-cli) for PostgreSQL &amp; SQLite with lock-free FK-aware JOIN completion, JSONB inspector, EXPLAIN visualizer, and full streaming Excel/CSV export." />
   <link rel="canonical" href="https://mydatatui.app/" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
   <link rel="stylesheet" href="styles.css" />
@@ -54,7 +54,7 @@
             <span class="gradient-text">right inside your terminal.</span>
           </h1>
           <p class="hero-sub">
-            <strong>mydatatui</strong> is an open-source interactive TUI (<code>mydb</code>) and companion headless CLI (<code>mydb-cli</code>)
+            <strong>mydatatui</strong> is an open-source interactive TUI (<code>my-data-tui</code>) and companion headless CLI (<code>mydb-cli</code>)
             built around lock-free, foreign-key-aware <code>JOIN ... ON ...</code> autocompletion,
             derived-table &amp; <code>jsonb</code> intelligence, O(1)-memory streaming CSV &amp; Excel (<code>.xlsx</code>) export,
             and production-safe guardrails.
@@ -504,12 +504,12 @@ mydb-cli query -p northwind "UPDATE orders SET freight = 12.50 WHERE order_id = 
               <span>1. Install via NuGet (macOS, Linux, Windows)</span>
               <button class="copy-btn" type="button" data-copy-target="qs-nuget">Copy</button>
             </div>
-            <pre><code id="qs-nuget"># Interactive TUI (mydb) &amp; Headless CLI (mydb-cli)
+            <pre><code id="qs-nuget"># Interactive TUI (my-data-tui) &amp; Headless CLI (mydb-cli)
 dotnet tool install --global my-data-tui
 dotnet tool install --global my-data-cli
 
 # Launch TUI (or press Ctrl+P -&gt; SQLite -&gt; :memory:)
-mydb</code></pre>
+my-data-tui</code></pre>
           </div>
 
           <div class="qs-card">
@@ -517,12 +517,13 @@ mydb</code></pre>
               <span>2. Homebrew &amp; Self-Contained Releases</span>
               <button class="copy-btn" type="button" data-copy-target="qs-release">Copy</button>
             </div>
-            <pre><code id="qs-release"># Homebrew (Apple silicon macOS &amp; Linux x64 — installs mydb + mydb-cli)
+            <pre><code id="qs-release"># Homebrew (Apple silicon macOS &amp; Linux x64 — installs my-data-tui, mydb &amp; mydb-cli)
 brew trust rogerwcpt/my-data-tui
 brew install rogerwcpt/my-data-tui/my-data-tui
+my-data-tui
 
 # Or download an archive from GitHub Releases (no .NET SDK required):
-#   mydb-&lt;ver&gt;-osx-arm64.tar.gz | linux-x64.tar.gz | win-x64.zip</code></pre>
+#   my-data-tui-&lt;ver&gt;-osx-arm64.tar.gz | linux-x64.tar.gz | win-x64.zip</code></pre>
           </div>
 
           <div class="qs-card">

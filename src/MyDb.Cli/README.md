@@ -13,11 +13,11 @@ mydb-cli --help
 
 Ensure `~/.dotnet/tools` is on your `PATH` (on Windows, the .NET SDK adds `%USERPROFILE%\.dotnet\tools` automatically).
 
-For the interactive TUI (`mydb`), install `my-data-tui`:
+For the interactive TUI (`my-data-tui`), install `my-data-tui`:
 
 ```sh
 dotnet tool install --global my-data-tui
-mydb
+my-data-tui
 ```
 
 ## Quick start
